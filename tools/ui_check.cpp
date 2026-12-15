@@ -166,10 +166,32 @@ static int adminFlow(MainWindow& w) {
   grid->setCurrentCell(0, 0);
   grid->cellClicked(0, 0);
   CHECK(shot(w, "impact"));
-  QTimer::singleShot(50, &w, []() {
+  bool previewVerified = false;
+  const auto auditBefore = shared::opFillCount();
+  QTimer::singleShot(60, &w, [&]() {
     for (auto* top : QApplication::topLevelWidgets()) {
-      auto* box = qobject_cast<QMessageBox*>(top);
-      if (box && box->isVisible()) { box->button(QMessageBox::Yes)->click(); return; }
+      auto* box = qobject_cast<QDialog*>(top);
+      if (!box || !box->isVisible() || box->objectName() != "stopPreview") continue;
+      auto* list = box->findChild<QListWidget*>();
+      previewVerified = list && list->count() == 1 && list->item(0)->text().contains("TK0002") &&
+                        list->item(0)->text().contains("TK0003") &&
+                        shared::opFillCount() == auditBefore && !h.visits.serial && !h.slot(0, 0, 0).stopped;
+      // 在确认框打开期间模拟另一端签到。旧方案必须被拒绝。
+      Queue::checkIn(h, 1, 0, 1);
+      if (!click(*box, "确认停诊")) box->reject();
+      return;
+    }
+  });
+  CHECK(click(w, "设为停诊"));
+  CHECK(previewVerified && !h.slot(0, 0, 0).stopped && h.visits.checkedIn[1] && !h.visits.serial);
+  QTimer::singleShot(60, &w, []() {
+    for (auto* top : QApplication::topLevelWidgets()) {
+      auto* box = qobject_cast<QDialog*>(top);
+      if (box && box->isVisible() && box->objectName() == "stopPreview") {
+        shot(*box, "preview");
+        if (!click(*box, "确认停诊")) box->reject();
+        return;
+      }
     }
   });
   CHECK(click(w, "设为停诊"));

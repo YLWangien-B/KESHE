@@ -34,7 +34,16 @@ int main() {
   CHECK(Queue::checkIn(h, a, x, 1) == QUEUE_OK);
   CHECK(Queue::checkIn(h, a, x, 0) == QUEUE_DUP);
   CHECK(BookingOps::cancel(h, b, "TK0001").result == BookingOps::NOT_FOUND);
-  const auto stopped = StopClinic::applyAndReschedule(h, x, 0, 0);
+  static Hospital scratch;
+  int snapshot = -1;
+  const auto plan = StopClinic::preview(h, x, 0, 0, scratch, snapshot);
+  CHECK(plan.valid && plan.rescheduled == 1 && scratch.bookings[2].day == 4);
+  CHECK(h.versionClock == snapshot && h.bookings.size() == 2 && !h.slot(x, 0, 0).stopped && !h.visits.serial);
+  CHECK(!StopClinic::applyAndReschedule(h, x, 0, 0, snapshot - 1).valid);
+  CHECK(Shift::transfer(h, x, 0, 0, y, h.slot(x, 0, 0).version - 1).result == Shift::SHIFT_CHANGED);
+  CHECK(Shift::transfer(h, x, 0, 0, h.findDoctor("D5")).result == Shift::SHIFT_OTHER_DEPT);
+  CHECK(h.bookings.size() == 2 && !h.slot(x, 0, 0).stopped && !h.visits.serial);
+  const auto stopped = StopClinic::applyAndReschedule(h, x, 0, 0, snapshot);
   CHECK(stopped.rescheduled == 1 && !stopped.failed);
   CHECK(h.bookings[0].status == RESCHEDULED && h.bookings[2].day == 4);
   CHECK(h.visits.notices.at(0).newIndex == 2);

@@ -58,6 +58,7 @@ class SchedulePage : public PageBase {
   QPushButton* shiftBtn_ = nullptr;  // 换班
   QLabel* selLabel_ = nullptr;   // 当前选中的「医生 + 日期 + 时段」
   // 选中的格子（管理端点格子不再跳预约页，而是记住它供停诊用）
+  int selVersion_ = -1;
   int selDoctor_ = -1;
   int selDay_ = -1;
   int selSlot_ = -1;

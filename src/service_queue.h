@@ -63,7 +63,11 @@ class Queue {
       }
     }
     const QueueResult r = checkInImpl(h, patient, doctor);
-    if (r == QUEUE_OK && booking >= 0) h.visits.checkedIn[booking] = true;
+    if (r == QUEUE_OK && booking >= 0) {
+      h.visits.checkedIn[booking] = true;
+      const auto& b = h.bookings[booking];
+      h.slot(doctor, b.day, b.slot).version = ++h.versionClock;
+    }
     return r;
   }
 
@@ -107,6 +111,7 @@ class Queue {
       if (h.visits.checkedIn[k] && b.patient == patient && b.doctor == doctor && b.status == BOOKED) {
         h.visits.checkedIn[k] = false;
         b.status = FINISHED;
+        h.slot(doctor, b.day, b.slot).version = ++h.versionClock;
         break;
       }
     }

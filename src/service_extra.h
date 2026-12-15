@@ -221,6 +221,8 @@ enum Result {
   SHIFT_NO_SLOT = -1,     // 原时段没排班
   SHIFT_BAD_TARGET = -2,  // 目标时段没排班/停诊/不存在
   SHIFT_SAME = -3,        // 换给同一个人
+  SHIFT_CHANGED = -5,
+  SHIFT_OTHER_DEPT = -6,
   SHIFT_NO_ROOM = -4,     // 目标时段余号不够放下这些预约
 };
 
@@ -230,6 +232,8 @@ inline const char* resultText(int r) {
     case SHIFT_NO_SLOT: return "原时段没有排班或已停诊";
     case SHIFT_BAD_TARGET: return "目标医生在该时段没有出诊（或已停诊）";
     case SHIFT_SAME: return "原医生与目标医生是同一个人";
+    case SHIFT_CHANGED: return "原时段的预约或签到已变化，请核对后再换班";
+    case SHIFT_OTHER_DEPT: return "换班仅限同科室医生，转诊由患者自行选择";
     case SHIFT_NO_ROOM: return "目标时段余号不足以接收这些预约";
     default: return "未知错误";
   }
@@ -241,7 +245,8 @@ struct ShiftResult {
 };
 
 // 把 (fromDoctor, day, slot) 的坐诊医生换成 toDoctor。
-inline ShiftResult transfer(Hospital& h, int fromDoctor, int day, int slot, int toDoctor) {
+inline ShiftResult transfer(Hospital& h, int fromDoctor, int day, int slot, int toDoctor,
+                            int expectedVersion = -1) {
   ShiftResult r;
   shared::Lock lock;
   if (!h.hasSchedule(fromDoctor, day, slot) || h.slot(fromDoctor, day, slot).stopped) return r;
@@ -256,6 +261,14 @@ inline ShiftResult transfer(Hospital& h, int fromDoctor, int day, int slot, int 
 
   ScheduleSlot& from = h.slot(fromDoctor, day, slot);
   ScheduleSlot& to = h.slot(toDoctor, day, slot);
+  if (expectedVersion >= 0 && from.version != expectedVersion) {
+    r.result = SHIFT_CHANGED;
+    return r;
+  }
+  if (h.doctors[fromDoctor].dept != h.doctors[toDoctor].dept) {
+    r.result = SHIFT_OTHER_DEPT;
+    return r;
+  }
   if (to.stopped) {
     r.result = SHIFT_BAD_TARGET;
     return r;
@@ -479,7 +492,7 @@ struct StopResult {
   int affected = 0;     // 受影响（原本已预约）的条数
   int rescheduled = 0;  // 成功自动改约的条数
   int failed = 0;       // 找不到合适时段、只能等患者自己重约的条数
-  bool valid = true;    // false = 该时段本来就没排班
+  bool valid = true;    // false = 排班不存在或确认期间数据发生变化
 };
 
 // 给某条受影响的预约找替代时段，按优先级依次试：
@@ -533,16 +546,17 @@ inline bool findAlternative(const Hospital& h, int patient, int doctor, int day,
 // 只"通知患者已停诊"是不够的 —— 患者还得自己从头重约一遍。
 // 这里在停诊的同时就把受影响的人改到替代时段，生成新凭证，
 // 原记录标记为「已改约」留痕。这样管理者一条操作就把事情办完了。
-inline StopResult applyAndReschedule(Hospital& h, int doctor, int day, int slot) {
+// 预演与实际停诊复用同一分配过程。预演只操作副本，不写审计或通知其他进程。
+namespace detail {
+inline StopResult distribute(Hospital& h, int doctor, int day, int slot, bool publish) {
   StopResult r;
-  shared::Lock lock;
   if (!h.hasSchedule(doctor, day, slot)) {
     r.valid = false;
     return r;
   }
 
   ScheduleSlot& s = h.slot(doctor, day, slot);
-  if (s.stopped) return r;  // 已经停诊了
+  if (s.stopped) { r.valid = false; return r; }
 
   s.stopped = true;
   s.version = ++h.versionClock;
@@ -569,17 +583,41 @@ inline StopResult applyAndReschedule(Hospital& h, int doctor, int day, int slot)
     if (next >= 0) {
       b.status = RESCHEDULED;
       ++r.rescheduled;
-      shared::logOp(shared::OP_RESCHEDULE, b.patient, nd, next);
+      if (publish) shared::logOp(shared::OP_RESCHEDULE, b.patient, nd, next);
     } else {
       ++r.failed;
-      shared::logOp(shared::OP_STOP_CANCEL, b.patient, doctor, i);
+      if (publish) shared::logOp(shared::OP_STOP_CANCEL, b.patient, doctor, i);
     }
     h.recordChange(i, next, doctor, next < 0 ? -1 : nd, wasWaiting);
   }
 
-  shared::logOp(shared::OP_STOP, -1, doctor, r.affected);
-  shared::bump();
+  if (publish) {
+    shared::logOp(shared::OP_STOP, -1, doctor, r.affected);
+    shared::bump();
+  }
   return r;
+}
+}  // namespace detail
+
+inline StopResult preview(const Hospital& h, int doctor, int day, int slot, Hospital& scratch, int& clock) {
+  {
+    shared::Lock lock;
+    if (&h == &scratch) { StopResult r; r.valid = false; return r; }
+    scratch = h;
+    clock = h.versionClock;
+  }
+  return detail::distribute(scratch, doctor, day, slot, false);
+}
+
+inline StopResult applyAndReschedule(Hospital& h, int doctor, int day, int slot, int expectedClock = -1) {
+  shared::Lock lock;
+  // 其他医生的号源也可能是替代号源，检验整张排班表的版本。
+  if (expectedClock >= 0 && expectedClock != h.versionClock) {
+    StopResult r;
+    r.valid = false;
+    return r;
+  }
+  return detail::distribute(h, doctor, day, slot, true);
 }
 
 // 兼容旧接口：只要数量、不要细节时用（返回受影响的条数）
