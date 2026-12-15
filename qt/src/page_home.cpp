@@ -1,216 +1,204 @@
-﻿/* =============================================================================
- *  page_home.cpp  —  患者端首页
- * ========================================================================== */
+// 患者首页按叫号、签到、待就诊的顺序展示当前最需要处理的凭证。
 #include "page_home.h"
 
+#include <QFrame>
 #include <QGridLayout>
-#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QVBoxLayout>
 
 #include "qt_app.h"
 #include "qt_common.h"
 #include "service_extra.h"
+#include "service_queue.h"
 
 namespace qt {
 
-namespace {
-// 首页里的"快捷入口"按钮：点一下就跳到对应页面
-QPushButton* makeEntry(QWidget* parent, const QString& text, const QString& tip) {
-  auto* b = new QPushButton(text, parent);
-  b->setMinimumHeight(64);
-  b->setToolTip(tip);
-  b->setStyleSheet(QStringLiteral(
-      "QPushButton{font-size:15px;border:1px solid #3a4048;border-radius:8px;"
-      "background:#242a31;color:#d7dde5;}"
-      "QPushButton:hover{background:#2d3540;border-color:#4a9eff;}"));
-  return b;
-}
-}  // namespace
-
 HomePage::HomePage(QWidget* parent) : PageBase(parent) {
-  auto* root = new QVBoxLayout(this);
-  root->setContentsMargins(16, 12, 16, 12);
-  root->setSpacing(12);
-
-  greetLabel_ = new QLabel(this);
-  greetLabel_->setStyleSheet(QStringLiteral("font-size:20px;font-weight:bold;color:#d7dde5;"));
-  root->addWidget(greetLabel_);
-
+  auto* outer = new QVBoxLayout(this);
+  outer->setContentsMargins(0, 0, 0, 0);
+  auto* scroll = new QScrollArea(this);
+  scroll->setFrameShape(QFrame::NoFrame);
+  scroll->setWidgetResizable(true);
+  outer->addWidget(scroll);
+  auto* body = new QWidget;
+  scroll->setWidget(body);
+  auto* root = new QVBoxLayout(body);
+  root->setContentsMargins(24, 16, 24, 16);
+  root->setSpacing(14);
+  auto* top = new QHBoxLayout;
+  greetLabel_ = makePageTitle(QString());
+  greetLabel_->setTextFormat(Qt::PlainText);
   summaryLabel_ = makeHint(QString());
-  root->addWidget(summaryLabel_);
-
-  // ---- 待就诊卡片区 ----
-  cardLayout_ = new QVBoxLayout();
-  cardLayout_->setSpacing(10);
+  summaryLabel_->setWordWrap(false);
+  top->addWidget(greetLabel_);
+  top->addStretch();
+  top->addWidget(summaryLabel_);
+  root->addLayout(top);
+  cardLayout_ = new QVBoxLayout;
   root->addLayout(cardLayout_);
 
-  // ---- 快捷入口 ----
-  auto* entryBox = new QGroupBox(QStringLiteral("我要…"), this);
-  auto* grid = new QGridLayout(entryBox);
-  grid->setSpacing(10);
-  auto* triageBtn = makeEntry(entryBox, QStringLiteral("不知道挂什么科？\n智能导诊"),
-                              QStringLiteral("按症状推荐科室"));
-  auto* bookBtn = makeEntry(entryBox, QStringLiteral("去预约\n选医生与时段"),
-                            QStringLiteral("在线预约"));
-  auto* mineBtn = makeEntry(entryBox, QStringLiteral("我的预约\n查看 / 取消 / 评价"),
-                            QStringLiteral("预约管理"));
-  auto* routeBtn = makeEntry(entryBox, QStringLiteral("怎么走\n就诊路线"),
-                             QStringLiteral("查诊室之间的走法"));
-  grid->addWidget(triageBtn, 0, 0);
-  grid->addWidget(bookBtn, 0, 1);
-  grid->addWidget(mineBtn, 1, 0);
-  grid->addWidget(routeBtn, 1, 1);
-  root->addWidget(entryBox);
-
-  root->addStretch(1);
-
-  connect(triageBtn, &QPushButton::clicked, this, [this]() {
-    if (auto* w = qobject_cast<MainWindow*>(window())) w->switchPage(PAGE_TRIAGE);
-  });
-  connect(bookBtn, &QPushButton::clicked, this, [this]() {
-    if (auto* w = qobject_cast<MainWindow*>(window())) w->switchPage(PAGE_BOOK);
-  });
-  connect(mineBtn, &QPushButton::clicked, this, [this]() {
-    if (auto* w = qobject_cast<MainWindow*>(window())) w->switchPage(PAGE_MANAGE);
-  });
-  connect(routeBtn, &QPushButton::clicked, this, [this]() {
-    if (auto* w = qobject_cast<MainWindow*>(window())) w->switchPage(PAGE_ROUTE);
-  });
+  auto* shortcuts = new QHBoxLayout;
+  auto link = [&](const QString& text, int page) {
+    auto* button = new QPushButton(text, body);
+    button->setMinimumHeight(38);
+    button->setCursor(Qt::PointingHandCursor);
+    connect(button, &QPushButton::clicked, this, [this, page]() {
+      if (auto* w = qobject_cast<MainWindow*>(window())) w->switchPage(page);
+    });
+    shortcuts->addWidget(button, 1);
+  };
+  link(QStringLiteral("按症状导诊"), PAGE_TRIAGE);
+  link(QStringLiteral("找医生"), PAGE_DOCTOR);
+  link(QStringLiteral("我的预约与评价"), PAGE_MANAGE);
+  link(QStringLiteral("院内导航"), PAGE_ROUTE);
+  root->addLayout(shortcuts);
+  auto* labels = new QHBoxLayout;
+  labels->addWidget(makePageTitle(QStringLiteral("本周可约科室")));
+  labels->addStretch();
+  auto* hint = makeHint(QStringLiteral("已排除冲突时段，选科后可更换医生和时间"));
+  hint->setWordWrap(false);
+  labels->addWidget(hint);
+  root->addLayout(labels);
+  departments_ = new QGridLayout;
+  departments_->setSpacing(10);
+  root->addLayout(departments_);
+  root->addStretch();
 }
 
-void HomePage::refreshPage() { rebuildCards(); }
+void HomePage::refreshDepartments() {
+  const Hospital& h = db();
+  while (deptButtons_.size() < h.depts.size()) {
+    const int i = static_cast<int>(deptButtons_.size());
+    auto* btn = new QPushButton(this);
+    btn->setMinimumHeight(70);
+    btn->setCursor(Qt::PointingHandCursor);
+    btn->setStyleSheet(QStringLiteral(
+        "QPushButton{text-align:left;padding-left:18px;font-size:14px;background:#172838;"
+        "color:#cde4f7;border:1px solid #2c465b;border-radius:9px;}"
+        "QPushButton:hover{border-color:#69d7bf;background:#1c3a44;}"
+        "QPushButton:disabled{color:#8fa6b8;background:#14202d;}"));
+    connect(btn, &QPushButton::clicked, this, [this, i]() {
+      state().jumpDept = i;
+      if (auto* w = qobject_cast<MainWindow*>(window())) w->switchPage(PAGE_BOOK);
+    });
+    departments_->addWidget(btn, i / 4, i % 4);
+    deptButtons_.append(btn);
+  }
+  for (int i = 0; i < deptButtons_.size(); ++i) {
+    auto* btn = deptButtons_[i];
+    btn->setVisible(i < h.depts.size());
+    if (i >= h.depts.size()) continue;
+    BookingOps::Choice first{};
+    const bool available = !h.bookings.full() && BookingOps::choices(h, state().patient, i, &first, 1);
+    int remaining = 0;
+    if (available) {
+      for (int j = 0; j < h.doctors.size(); ++j)
+        if (h.doctors[j].dept == i && h.remaining(j, first.day, first.slot) > 0)
+          remaining += h.remaining(j, first.day, first.slot);
+    }
+    const QString text = available ? QStringLiteral("最早 %1  ·  余 %2").arg(timeText(first.day, first.slot)).arg(remaining)
+                                   : QStringLiteral("本周暂无可约时段");
+    btn->setText(deptName(h, i) + QLatin1Char('\n') + text);
+    btn->setEnabled(available);
+    btn->setToolTip(available ? QStringLiteral("查看 %1 等医生的排班").arg(doctorName(h, first.doctor)) : text);
+  }
+}
+
+void HomePage::refreshPage() {
+  shared::Lock lock;
+  rebuildCards();
+  refreshDepartments();
+}
 
 void HomePage::rebuildCards() {
-  Hospital& h = db();
+  const auto& h = db();
   const int patient = state().patient;
-
-  if (patient < 0 || patient >= h.patients.size()) {
-    greetLabel_->setText(QStringLiteral("你好"));
-    summaryLabel_->setText(QString());
-    return;
-  }
-  greetLabel_->setText(
-      QStringLiteral("你好，%1").arg(patientName(h, patient)));
-
-  // ---- 统计 ----
-  int booked = 0, finished = 0, toRate = 0;
+  if (patient < 0 || patient >= h.patients.size()) return;
+  greetLabel_->setText(QStringLiteral("你好，%1").arg(patientName(h, patient)));
+  int active = 0, completed = 0, unrated = -1, best = -1, key = 1000;
+  const Waiting* waiting = nullptr;
   for (int i = 0; i < h.bookings.size(); ++i) {
-    const Booking& b = h.bookings[i];
+    const auto& b = h.bookings[i];
     if (b.patient != patient) continue;
-    if (b.status == BOOKED) ++booked;
     if (b.status == FINISHED) {
-      ++finished;
-      if (b.rated == 0) ++toRate;
+      ++completed;
+      if (!b.rated) unrated = i;
     }
-  }
-  summaryLabel_->setText(
-      QStringLiteral("已预约 <b>%1</b> 条 · 已完成 <b>%2</b> 条%3")
-          .arg(booked)
-          .arg(finished)
-          .arg(toRate > 0 ? QStringLiteral(" · <span style='color:#d8b050;'>%1 条待评价</span>")
-                                .arg(toRate)
-                          : QString()));
-
-  // ---- 清空旧卡片 ----
-  // 注意：takeAt 只是把它移出布局，控件本身仍然有父对象、仍然可见，
-  // 会叠在左上角 —— 必须先 hide + 断开父对象，再 deleteLater。
-  while (QLayoutItem* item = cardLayout_->takeAt(0)) {
-    if (QWidget* w = item->widget()) {
-      w->hide();
-      w->setParent(nullptr);
-      w->deleteLater();
+    if (b.status != BOOKED) continue;
+    ++active;
+    const Waiting* entry = nullptr;
+    if (h.visits.checkedIn[i]) {
+      for (int j = 0; j < h.waiting.size(); ++j) {
+        const auto& w = h.waiting.at(j);
+        if (w.patient == patient && w.doctor == b.doctor) { entry = &w; break; }
+      }
     }
-    delete item;
+    const int priority = entry ? (entry->calledCount ? 0 : 1) : 2;
+    const int value = priority * kMaxDay * kMaxSlot + b.day * kMaxSlot + b.slot;
+    if (value < key) { best = i; key = value; waiting = entry; }
   }
-
-  // ---- 找最近的一条「已预约」----
-  // 本系统的时间是"周几 + 上午/下午"这种抽象时刻，没有真实日期，
-  // 所以"最近"按 周几×2+时段 取最小值 —— 相当于这周里最早的一次。
-  int best = -1, bestKey = 1 << 30;
-  for (int i = 0; i < h.bookings.size(); ++i) {
-    const Booking& b = h.bookings[i];
-    if (b.patient != patient || b.status != BOOKED) continue;
-    const int key = b.day * 2 + b.slot;
-    if (key < bestKey) {
-      bestKey = key;
-      best = i;
-    }
+  summaryLabel_->setText(QStringLiteral("待就诊  %1      /      已完成  %2").arg(active).arg(completed));
+  while (auto* old = cardLayout_->takeAt(0)) {
+    old->widget()->hide();
+    old->widget()->deleteLater();
+    delete old;
   }
-
+  auto* hero = new QFrame(this);
+  hero->setObjectName(QStringLiteral("nextVisit"));
+  hero->setStyleSheet(QStringLiteral(
+      "QFrame#nextVisit{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #183c47,stop:1 #162c40);"
+      "border:1px solid #2f626e;border-radius:13px;}"));
+  auto* layout = new QHBoxLayout(hero);
+  layout->setContentsMargins(22, 18, 22, 18);
+  auto* info = new QVBoxLayout;
+  info->setSpacing(8);
+  auto line = [&](const QString& text, const char* style) {
+    auto* label = new QLabel(text, hero);
+    label->setTextFormat(Qt::PlainText);
+    label->setWordWrap(true);
+    label->setStyleSheet(QString::fromLatin1(style));
+    info->addWidget(label);
+  };
+  layout->addLayout(info, 1);
+  cardLayout_->addWidget(hero);
+  auto action = [&](const QString& text, int page, int index, bool primary) {
+    auto* button = new QPushButton(text, hero);
+    if (primary) button->setObjectName(QStringLiteral("primary"));
+    button->setMinimumSize(116, 42);
+    layout->addWidget(button);
+    connect(button, &QPushButton::clicked, this, [this, page, index]() {
+      auto* w = qobject_cast<MainWindow*>(window());
+      if (!w) return;
+      if (page == PAGE_ROUTE) { w->showVisitRoute(index); return; }
+      if (index >= 0) state().jumpBooking = index;
+      w->switchPage(page);
+    });
+  };
+  const char* accent = "font-size:13px;font-weight:600;color:#7ce4ce;";
+  const char* heading = "font-size:21px;font-weight:600;color:#f0faff;";
+  const char* sub = "font-size:14px;color:#c1d9e7;";
   if (best < 0) {
-    auto* box = new QGroupBox(QStringLiteral("待就诊"), this);
-    auto* v = new QVBoxLayout(box);
-    auto* empty = new QLabel(
-        toRate > 0
-            ? QStringLiteral("<span style='color:#d8b050;'>当前没有待就诊预约，"
-                             "但有 %1 条已完成的记录可以评价。</span>")
-                  .arg(toRate)
-            : QStringLiteral("<span style='color:#8a9199;'>当前没有待就诊预约。"
-                             "可以先做智能导诊，或直接去预约。</span>"),
-        box);
-    empty->setWordWrap(true);
-    v->addWidget(empty);
-    cardLayout_->addWidget(box);
+    line(QStringLiteral("就诊安排"), accent);
+    line(unrated >= 0 ? QStringLiteral("就诊已完成，可以评价医生了") : QStringLiteral("当前没有待就诊预约"), heading);
+    line(QStringLiteral("先选择科室和出诊时间。到院后，使用预约凭证签到候诊。"), sub);
+    if (unrated >= 0) action(QStringLiteral("去评价"), PAGE_MANAGE, unrated, false);
+    action(QStringLiteral("选择号源  →"), PAGE_BOOK, -1, true);
     return;
   }
-
-  const Booking& b = h.bookings[best];
-  const Doctor& d = h.doctors[b.doctor];
-
-  auto* box = new QGroupBox(QStringLiteral("待就诊 · 下次就诊"), this);
-  box->setStyleSheet(QStringLiteral(
-      "QGroupBox{border:1px solid #4a9eff;border-radius:10px;margin-top:10px;"
-      "padding:12px;background:#1f2630;}"
-      "QGroupBox::title{subcontrol-origin:margin;left:12px;padding:0 6px;color:#6fb3ff;}"));
-
-  auto* v = new QVBoxLayout(box);
-  v->setSpacing(6);
-
-  auto* title = new QLabel(
-      QStringLiteral("<span style='font-size:18px;font-weight:bold;color:#e8eef5;'>"
-                     "%1 %2 · %3 %4</span>")
-          .arg(dayText(b.day), slotText(b.slot), deptName(h, d.dept),
-               QString::fromUtf8(d.name)),
-      box);
-  v->addWidget(title);
-
-  char rankText[64];
-  Rating::text(d, rankText, sizeof(rankText));
-  auto* detail = new QLabel(
-      QStringLiteral("%1（%2）· 评分 %3<br>就诊地点：<b>%4</b><br>凭证号：%5")
-          .arg(QString::fromUtf8(d.code), QString::fromUtf8(d.title),
-               QString::fromUtf8(rankText), roomLabel(h, d.room).toHtmlEscaped(),
-               QString::fromUtf8(b.ticket)),
-      box);
-  detail->setTextFormat(Qt::RichText);
-  detail->setWordWrap(true);
-  v->addWidget(detail);
-
-  auto* btnRow = new QHBoxLayout();
-  auto* queueBtn = new QPushButton(QStringLiteral("签到候诊"), box);
-  queueBtn->setMinimumHeight(40);
-  queueBtn->setObjectName(QStringLiteral("primary"));
-  if (h.visits.checkedIn[best]) queueBtn->setText(QStringLiteral("查看候诊"));
-  auto* routeBtn = new QPushButton(QStringLiteral("怎么去"), box);
-  routeBtn->setMinimumHeight(40);
-  btnRow->addWidget(queueBtn);
-  btnRow->addWidget(routeBtn);
-  btnRow->addStretch(1);
-  v->addLayout(btnRow);
-
-  cardLayout_->addWidget(box);
-
-  routeBtn->setEnabled(d.room >= 0);
-  connect(queueBtn, &QPushButton::clicked, this, [this, best]() {
-    state().jumpBooking = best;
-    if (auto* w = qobject_cast<MainWindow*>(window())) w->switchPage(PAGE_QUEUE);
-  });
-  connect(routeBtn, &QPushButton::clicked, this, [this, best]() {
-    if (auto* w = qobject_cast<MainWindow*>(window())) w->showVisitRoute(best);
-  });
+  const auto& b = h.bookings[best];
+  const auto& d = h.doctors[b.doctor];
+  QString status = QStringLiteral("待签到");
+  if (waiting) status = waiting->calledCount ? QStringLiteral("已叫到你，请前往诊室")
+      : QStringLiteral("候诊中    前方还有 %1 人").arg(Queue::waitingAhead(h, patient, b.doctor));
+  if (waiting) status += QStringLiteral("    /    排队号 %1").arg(waiting->queueNo);
+  line(status + QStringLiteral("    /    凭证 ") + QString::fromUtf8(b.ticket), accent);
+  line(timeText(b.day, b.slot) + QStringLiteral("    ") + deptName(h, d.dept) +
+       QStringLiteral(" · ") + doctorName(h, b.doctor), heading);
+  line(d.room >= 0 ? roomLabel(h, d.room) : QStringLiteral("诊室待安排"), sub);
+  if (d.room >= 0) action(QStringLiteral("怎么去"), PAGE_ROUTE, best, false);
+  action(waiting ? QStringLiteral("查看候诊") : QStringLiteral("签到候诊"), PAGE_QUEUE, best, true);
 }
-
 }  // namespace qt

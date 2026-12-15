@@ -16,6 +16,7 @@
 class QLabel;
 class QPushButton;
 class QVBoxLayout;
+class QGridLayout;
 
 namespace qt {
 
@@ -29,6 +30,9 @@ class HomePage : public PageBase {
  private:
   void rebuildCards();
 
+  QGridLayout* departments_ = nullptr;
+  QVector<QPushButton*> deptButtons_;
+  void refreshDepartments();
   QVBoxLayout* cardLayout_ = nullptr;  // 待就诊卡片的容器
   QLabel* greetLabel_ = nullptr;       // 你好，张伟
   QLabel* summaryLabel_ = nullptr;     // 已预约 N 条 · 已完成 M 条

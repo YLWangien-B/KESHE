@@ -7,6 +7,7 @@
 #include "service.h"
 
 class QCheckBox;
+class QLineEdit;
 class QGridLayout;
 class QLabel;
 class QPushButton;
@@ -32,6 +33,8 @@ class TriagePage : public PageBase {
 
  private:
   void buildSymptomChecks();
+  void matchKeywords();
+  QLineEdit* keywords_ = nullptr;
 
   QWidget* symptomBody_ = nullptr;    // 复选框的父控件（在 QScrollArea 里）
   QGridLayout* symptomGrid_ = nullptr;

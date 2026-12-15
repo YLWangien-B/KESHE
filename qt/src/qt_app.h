@@ -74,6 +74,9 @@ class MainWindow : public QMainWindow {
   void updateStatusSummary();
   void updateNotices();
   void showNotices();
+  QAction* callAction_ = nullptr;
+  QPushButton* calledBtn_ = nullptr;
+  int calledBooking_ = -1;
   QPushButton* noticeBtn_ = nullptr;
   QPushButton* noticeBanner_ = nullptr;
   void highlightNav(int groupIndex);

@@ -318,6 +318,15 @@ void MainWindow::buildToolBar() {
   spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
   bar->addWidget(spacer);
   if (isPatient()) {
+    calledBtn_ = new QPushButton(bar);
+    calledBtn_->setObjectName(QStringLiteral("calledButton"));
+    calledBtn_->setStyleSheet(QStringLiteral("QPushButton{background:#86ebd3;color:#0b2d31;font-weight:bold;}"));
+    callAction_ = bar->addWidget(calledBtn_);
+    callAction_->setVisible(false);
+    connect(calledBtn_, &QPushButton::clicked, this, [this]() {
+      state().jumpBooking = calledBooking_;
+      switchPage(PAGE_QUEUE);
+    });
     noticeBtn_ = new QPushButton(QStringLiteral("预约提醒"), bar);
     noticeBtn_->setObjectName(QStringLiteral("noticeButton"));
     bar->addWidget(noticeBtn_);
@@ -584,11 +593,23 @@ void MainWindow::updateNotices() {
   if (!noticeBtn_ || !state().loggedIn) return;
   const int patient = state().patient;
   int unread = 0;
-  QString latest;
+  QString latest, called;
+  calledBooking_ = -1;
   {
     shared::Lock lock;
     const Hospital& h = db();
     const VisitState& v = h.visits;
+    for (int j = 0; j < h.waiting.size() && called.isEmpty(); ++j) {
+      const auto& w = h.waiting.at(j);
+      if (w.patient != patient || !w.calledCount) continue;
+      for (int k = 0; k < h.bookings.size(); ++k) {
+        const auto& b = h.bookings[k];
+        if (b.patient != patient || b.doctor != w.doctor || !v.checkedIn[k]) continue;
+        calledBooking_ = k;
+        called = QStringLiteral("已叫到你  ·  %1 号  %2  →").arg(w.queueNo).arg(doctorName(h, w.doctor));
+        break;
+      }
+    }
     for (int i = v.notices.size() - 1; i >= 0; --i) {
       const BookingNotice& n = v.notices.at(i);
       if (n.seq <= v.readThrough[patient]) break;
@@ -602,6 +623,8 @@ void MainWindow::updateNotices() {
       }
     }
   }
+  calledBtn_->setText(called);
+  callAction_->setVisible(!called.isEmpty());
   noticeBtn_->setText(unread ? QStringLiteral("预约提醒  (%1)").arg(unread) : QStringLiteral("预约提醒"));
   noticeBanner_->setText(QStringLiteral("%1 条未读    /    %2      查看详情  →").arg(unread).arg(latest));
   noticeBanner_->setVisible(unread > 0);
