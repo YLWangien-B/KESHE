@@ -115,12 +115,13 @@ class Triage {
 //  路网在装载时已经用 Floyd 算法算好了任意两点之间的最短距离，
 //  所以这里的查询是 O(1) 的查表加一次路径还原，非常轻。
 // =============================================================================
-constexpr int kMaxRouteSteps = 16;  // 一条路线最多显示多少个顶点
+constexpr int kMaxRouteSteps = kMaxRoom;  // 一条路线最多显示多少个顶点
 
 struct RouteResult {
   bool found = false;
   int totalDistance = 0;      // 全程距离（米）
-  int steps[kMaxRouteSteps];  // 途经的房间下标（含起点和终点）
+  int cumulative[kMaxRouteSteps]{};
+  int steps[kMaxRouteSteps]{};  // 途经的房间下标（含起点和终点）
   int stepCount = 0;
   int floorChanges = 0;  // 换层次数
 };
@@ -129,24 +130,30 @@ class Route {
  public:
   // 查询两个房间之间的步行路线
   static RouteResult between(const Hospital& h, int fromRoom, int toRoom) {
+    return via(h, h.road, fromRoom, toRoom);
+  }
+
+  static RouteResult via(const Hospital& h, const WeightedGraph& road, int fromRoom, int toRoom) {
     RouteResult r;
     if (fromRoom < 0 || toRoom < 0 || fromRoom >= h.rooms.size() || toRoom >= h.rooms.size()) return r;
 
     const int u = h.rooms[fromRoom].node;
     const int v = h.rooms[toRoom].node;
-    if (!h.road.reachable(u, v)) return r;  // 两点不连通
+    if (!road.reachable(u, v)) return r;  // 两点不连通
 
-    r.totalDistance = h.road.distance(u, v);
+    r.totalDistance = road.distance(u, v);
 
     // 还原途经的顶点号，再翻译回房间下标
     int path[kMaxRouteSteps];
-    const int n = h.road.buildPath(u, v, path, kMaxRouteSteps);
+    const int n = road.buildPath(u, v, path, kMaxRouteSteps);
     if (n <= 0) return r;
 
     r.found = true;
     for (int i = 0; i < n && r.stepCount < kMaxRouteSteps; ++i) {
       const int room = h.findRoomByNode(path[i]);
-      if (room >= 0) r.steps[r.stepCount++] = room;
+      if (room < 0) return RouteResult{};
+      r.cumulative[i] = road.distance(u, path[i]);
+      r.steps[r.stepCount++] = room;
     }
     // 数一数换了几次楼层
     for (int i = 1; i < r.stepCount; ++i)

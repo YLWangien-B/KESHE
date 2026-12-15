@@ -40,6 +40,15 @@ class Loader {
     return true;
   }
 
+  // 用同一份 layout.txt 构建独立路网，只允许在电梯口之间跨楼层。
+  // 不改写已做过 Floyd 的共享路网，避免对其他窗口的最短路查询产生影响。
+  static bool loadLiftRoad(const Hospital& h, const char* dir, WeightedGraph& road) {
+    road.init(h.road.nodeCount());
+    if (!readEdges(h, dir, road, true)) return false;
+    road.floyd();
+    return true;
+  }
+
   static int errorCount() { return errors_; }
   static int overflowCount() { return overflows_; }
 
@@ -70,9 +79,9 @@ class Loader {
   }
 
   // ------------------------------ 文件与行的读取 ------------------------------
-  static bool openFile(const char* name) {
+  static bool openFile(const char* name, const char* dir = nullptr) {
     char path[512];
-    std::snprintf(path, sizeof(path), "%s/%s", dir_, name);
+    std::snprintf(path, sizeof(path), "%s/%s", dir ? dir : dir_, name);
     fp_ = std::fopen(path, "rb");
     if (!fp_) std::printf("[错误] 打不开数据文件 %s\n", path);
     return fp_ != nullptr;
@@ -384,7 +393,7 @@ static bool loadDoctors() {
       std::memset(&r, 0, sizeof(r));
       std::snprintf(r.code, sizeof(r.code), "%s", fields[0]);
       std::snprintf(r.name, sizeof(r.name), "%s", fields[1]);
-      r.floor = std::atoi(fields[2]);
+      r.floor = nonNegative(fields[2], kMaxFloor - 1);
       // 科室字段：'-' 表示公共设施（电梯口、楼梯口），是合法的；
       // 写了别的编号却查不到，说明数据错了，不能当成「无科室」混过去 ——
       // 否则这个房间就查不出属于哪个科室，导诊推荐出科室后也找不到它的房间。
@@ -397,11 +406,11 @@ static bool loadDoctors() {
           continue;
         }
       }
-      r.node = std::atoi(fields[4]);
+      r.node = nonNegative(fields[4], WeightedGraph::kMaxNodes - 1);
       // 节点号会直接用来索引邻接矩阵，必须是非负且在上限内的。
       // 这里挡一道：否则一个负数会让 maxNode 算错，路网被整体清空，
       // 表现为「所有路线都查不到」，很难想到是数据里一个负号引起的。
-      if (r.node < 0 || r.node >= WeightedGraph::kMaxNodes || r.floor < 0) {
+      if (!*r.code || r.node < 0 || r.floor < 0 || h.findRoom(r.code) >= 0 || h.findRoomByNode(r.node) >= 0) {
         warn("layout.txt", "节点号或楼层非法：", line);
         continue;
       }
@@ -415,31 +424,7 @@ static bool loadDoctors() {
     // 节点总数确定后初始化路网（内部把全部距离置为不可达）
     h.road.init(maxNode);
 
-    // ---- 第二遍：把边挂上 ----
-    if (!openFile("layout.txt")) return false;
-    while (nextLine(line, sizeof(line))) {
-      char fields[6][64];
-      if (split(line, fields, 6) < 6) continue;
-      const int u = std::atoi(fields[4]);
-
-      // 字段 5 形如 "0:10,2:10,11:20"，逐项解析出「相邻节点:距离」
-      char* item = fields[5];
-      while (*item) {
-        char* comma = std::strchr(item, ',');
-        if (comma) *comma = '\0';
-        char* colon = std::strchr(item, ':');
-        int weight = 10;
-        if (colon) {
-          *colon = '\0';
-          weight = std::atoi(colon + 1);
-        }
-        const int v = std::atoi(item);
-        h.road.addEdge(u, v, weight);  // 无向边，两端都登记
-        if (!comma) break;
-        item = comma + 1;
-      }
-    }
-    closeFile();
+    if (!readEdges(h, dir_, h.road, false)) return false;
 
     // ---- 把医生与房间挂起来：医生表里存的是房间编号，现在才能翻译成下标 ----
     for (int i = 0; i < h.doctors.size(); ++i) {
@@ -448,6 +433,45 @@ static bool loadDoctors() {
       if (room < 0 && pendingRoom_[i][0]) warn("doctors.txt", "房间编号在 layout.txt 中不存在：", pendingRoom_[i]);
     }
     return true;
+  }
+
+  static bool readEdges(const Hospital& h, const char* dir, WeightedGraph& road, bool liftsOnly) {
+    if (!openFile("layout.txt", dir)) return false;
+    char line[1024];
+    bool ok = true;
+    bool seen[kMaxRoom]{};
+    while (nextLine(line, sizeof(line))) {
+      char fields[6][64];
+      if (split(line, fields, 6) != 6) { ok = false; continue; }
+      const int u = nonNegative(fields[4], WeightedGraph::kMaxNodes - 1);
+      const int a = u < 0 ? -1 : h.findRoomByNode(u);
+      if (a < 0 || seen[a] || std::strcmp(h.rooms[a].code, fields[0]) ||
+          h.rooms[a].floor != nonNegative(fields[2], kMaxFloor - 1)) { ok = false; continue; }
+      seen[a] = true;
+      char* item = fields[5];
+      while (*item) {
+        char* comma = std::strchr(item, ',');
+        if (comma) *comma = '\0';
+        char* colon = std::strchr(item, ':');
+        if (colon) *colon = '\0';
+        const int weight = colon ? nonNegative(colon + 1, WeightedGraph::kInf - 1) : 10;
+        const int v = nonNegative(item, WeightedGraph::kMaxNodes - 1);
+        const int b = v < 0 ? -1 : h.findRoomByNode(v);
+        if (b < 0 || weight < 0) {
+          ok = false;
+        } else if (!liftsOnly || h.rooms[a].floor == h.rooms[b].floor ||
+                   (std::strstr(h.rooms[a].name, "电梯") && std::strstr(h.rooms[b].name, "电梯"))) {
+          if (!road.addEdge(u, v, weight)) ok = false;
+        }
+        if (!comma) break;
+        item = comma + 1;
+      }
+    }
+    if (std::ferror(fp_)) ok = false;
+    closeFile();
+    for (int i = 0; i < h.rooms.size(); ++i) if (!seen[i]) ok = false;
+    if (!ok && !liftsOnly) warn("layout.txt", "请核对节点、楼层、距离和相邻房间");
+    return ok || !liftsOnly;
   }
 
   // 医生表里暂存的房间编号（与医生下标一一对应），layout 装载完再翻译

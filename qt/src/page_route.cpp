@@ -15,6 +15,7 @@
 #include <QVBoxLayout>
 
 #include "floor_plan.h"
+#include "load.h"
 #include "qt_common.h"
 #include "qt_role.h"
 #include "service.h"
@@ -26,9 +27,7 @@ RoutePage::RoutePage(QWidget* parent) : PageBase(parent) {
 
   layout->addWidget(makePageTitle(QStringLiteral("就诊路线")));
   layout->addWidget(makeHint(QStringLiteral(
-      "把每个房间当图的一个顶点、能走过去就画一条边、边权是距离；"
-      "装载时用 Floyd 一次算出任意两点最短路，所以查询是查表 + 还原路径。"
-      "左边的明细和右边的平面图是同一份数据：查询出的路线会直接描在图上。")));
+      "可从预约导入诊室，或在平面图中点选起点、按住 Shift 点选终点。跨楼层时可切换为只乘电梯。")));
 
   // ---- 查询行 ----
   auto* row = new QHBoxLayout();
@@ -44,6 +43,7 @@ RoutePage::RoutePage(QWidget* parent) : PageBase(parent) {
 
   auto* queryBtn = new QPushButton(QStringLiteral("查询路线"), this);
   queryBtn->setDefault(true);
+  queryBtn->setObjectName(QStringLiteral("primary"));
   row->addWidget(queryBtn);
   auto* swapBtn = new QPushButton(QStringLiteral("交换起终点"), this);
   row->addWidget(swapBtn);
@@ -59,10 +59,19 @@ RoutePage::RoutePage(QWidget* parent) : PageBase(parent) {
   }
   row->addStretch(1);
 
+  layout->addLayout(row);
+  auto* options = new QHBoxLayout();
+  liftOnly_ = new QCheckBox(QStringLiteral("跨层只乘电梯"), this);
+  liftOnly_->setObjectName(QStringLiteral("liftOnly"));
+  options->addWidget(liftOnly_);
+  options->addStretch();
+  connect(liftOnly_, &QCheckBox::toggled, this, [this]() {
+    if (fromCombo_->count() && toCombo_->count()) applyRouteQuery();
+  });
   showCodeCheck_ = new QCheckBox(QStringLiteral("方块显示房间号"), this);
   showCodeCheck_->setChecked(true);
-  row->addWidget(showCodeCheck_);
-  layout->addLayout(row);
+  options->addWidget(showCodeCheck_);
+  layout->addLayout(options);
 
   // ---- 明细 + 平面图（可拖动分隔）----
   auto* splitter = new QSplitter(Qt::Horizontal, this);
@@ -78,7 +87,7 @@ RoutePage::RoutePage(QWidget* parent) : PageBase(parent) {
 
   stepTable_ = new QTableWidget(left);
   setupReadOnlyTable(stepTable_, 0, 5,
-                     {QStringLiteral(""), QStringLiteral("节点"), QStringLiteral("房间"),
+                     {QStringLiteral(""), QStringLiteral("房间号"), QStringLiteral("位置"),
                       QStringLiteral("楼层"), QStringLiteral("累计距离")});
   stepTable_->setColumnWidth(0, 50);
   stepTable_->setColumnWidth(1, 70);
@@ -215,9 +224,7 @@ void RoutePage::onSwap() {
   toCombo_->setCurrentIndex(a);
   st.routeFrom = fromCombo_->currentData().toInt();
   st.routeTo = toCombo_->currentData().toInt();
-  st.routeValid = false;
-  fillRouteTable();
-  syncPlanToState();
+  applyRouteQuery();
 }
 
 // 一键导入就诊目的地：列出当前患者「已预约」的记录，选中后把该医生诊室设为终点
@@ -263,9 +270,18 @@ void RoutePage::onImportDestination() {
     pick = cand[pos];
   }
 
+  if (pick >= h.bookings.size() || h.bookings[pick].status != BOOKED ||
+      h.bookings[pick].patient != patient) {
+    notifier().warn(QStringLiteral("此预约已变化，请重新选择目的地。"));
+    return;
+  }
   const Booking& b = h.bookings[pick];
   const Doctor& d = h.doctors[b.doctor];
   const int room = d.room;
+  if (room < 0 || room >= h.rooms.size()) {
+    notifier().warn(QStringLiteral("该预约尚未分配诊室。"));
+    return;
+  }
 
   state().routeTo = room;
   state().routeValid = false;
@@ -277,7 +293,7 @@ void RoutePage::onImportDestination() {
     }
   }
   applyRouteQuery();  // 立刻把路线算出来并画在图上
-  notifier().ok(QStringLiteral("已把 %1 医生的诊室（%2）设为目的地")
+  if (state().routeValid && state().route.found) notifier().ok(QStringLiteral("已把 %1 医生的诊室（%2）设为目的地")
                     .arg(QString::fromUtf8(d.name), roomName(h, room)));
 }
 
@@ -289,14 +305,27 @@ void RoutePage::applyRouteQuery() {
   st.routeFrom = fromCombo_->currentData().toInt();
   st.routeTo = toCombo_->currentData().toInt();
 
-  if (st.routeFrom == st.routeTo) {
-    notifier().warn(QStringLiteral("起点与终点是同一个房间，无需移动"));
+  if (st.routeFrom == st.routeTo || !fromCombo_->count() || !toCombo_->count()) {
     st.routeValid = false;
     fillRouteTable();
+    summary_->setText(fromCombo_->count() ? QStringLiteral("起点与终点相同，已在目的地。")
+                                          : QStringLiteral("未加载可用房间。"));
+    syncPlanToState();
     return;
   }
-
-  st.route = Route::between(h, st.routeFrom, st.routeTo);
+  if (liftOnly_->isChecked()) {
+    static WeightedGraph lift;
+    if (!Loader::loadLiftRoad(h, st.dataDir, lift)) {
+      st.routeValid = false;
+      fillRouteTable();
+      syncPlanToState();
+      summary_->setText(QStringLiteral("当前楼层数据与路网不一致，无法核对电梯路线。"));
+      return;
+    }
+    st.route = Route::via(h, lift, st.routeFrom, st.routeTo);
+  } else {
+    st.route = Route::between(h, st.routeFrom, st.routeTo);
+  }
   st.routeValid = true;
   if (!st.route.found) {
     notifier().error(QStringLiteral("两点之间不连通（路网里没有把它们连起来的通道）"));
@@ -326,7 +355,8 @@ void RoutePage::fillRouteTable() {
     return;
   }
   if (!st.route.found) {
-    summary_->setText(QStringLiteral("两点之间不连通。"));
+    summary_->setText(liftOnly_->isChecked() ? QStringLiteral("没有只乘电梯的跨层路线。")
+                                            : QStringLiteral("两点之间不连通。"));
     stepTable_->setRowCount(0);
     floorGuide_->setText(QString());
     return;
@@ -337,16 +367,15 @@ void RoutePage::fillRouteTable() {
                         .arg(st.route.stepCount)
                         .arg(st.route.floorChanges));
 
-  const int startNode = h.rooms[st.route.steps[0]].node;
   stepTable_->setRowCount(st.route.stepCount);
   for (int i = 0; i < st.route.stepCount; ++i) {
     const Room& r = h.rooms[st.route.steps[i]];
     const bool isEnd = (i == 0 || i == st.route.stepCount - 1);
-    const int acc = h.road.distance(startNode, r.node);  // Floyd 已算好，O(1) 查表
+    const int acc = st.route.cumulative[i];
 
     const QStringList cells = {
         isEnd ? (i == 0 ? QStringLiteral("起") : QStringLiteral("终")) : QStringLiteral("·"),
-        QString::number(r.node),
+        QString::fromUtf8(r.code),
         QString::fromUtf8(r.name),
         floorText(r.floor),
         QStringLiteral("%1 米").arg(acc),

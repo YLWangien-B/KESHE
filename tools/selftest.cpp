@@ -25,6 +25,29 @@ int main() {
   const auto route = Route::between(h, h.findRoom("RA101"), h.findRoom("RA209"));
   CHECK(route.found && route.totalDistance == 70 && route.floorChanges == 1);
   CHECK(!Route::between(h, -1, 0).found);
+  static WeightedGraph lift;
+  CHECK(Loader::loadLiftRoad(h, "_test/data", lift));
+  const int lower = h.findRoom("RA107"), upper = h.findRoom("RA207");
+  CHECK(Route::between(h, lower, upper).totalDistance == 20);
+  const auto accessible = Route::via(h, lift, lower, upper);
+  CHECK(accessible.found && accessible.totalDistance == 80 && accessible.cumulative[3] == 80);
+  CHECK(Loader::errorCount() == 0 && Route::between(h, lower, upper).totalDistance == 20);
+  bool pairsOK = true;
+  for (int i = 0; i < h.rooms.size(); ++i) {
+    for (int j = 0; j < h.rooms.size(); ++j) {
+      const auto path = Route::via(h, lift, i, j);
+      const auto direct = Route::between(h, i, j);
+      if (!path.found || !direct.found || path.totalDistance < direct.totalDistance ||
+          path.cumulative[path.stepCount - 1] != path.totalDistance) pairsOK = false;
+      for (int k = 1; k < path.stepCount; ++k) {
+        const Room& prev = h.rooms[path.steps[k - 1]];
+        const Room& next = h.rooms[path.steps[k]];
+        if (prev.floor != next.floor && (!std::strstr(prev.name, "电梯") || !std::strstr(next.name, "电梯")))
+          pairsOK = false;
+      }
+    }
+  }
+  CHECK(pairsOK);  // 48 × 48 对起终点，逐条检查换层位置和距离
 
   auto book = [&](int p, int doc, int day) { return BookingOps::create(h, p, doc, day, 0).result; };
   CHECK(book(a, x, -1) == BookingOps::INVALID);

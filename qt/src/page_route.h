@@ -45,6 +45,7 @@ class RoutePage : public PageBase {
   QTableWidget* stepTable_ = nullptr;
   QLabel* summary_ = nullptr;
   QLabel* floorGuide_ = nullptr;
+  QCheckBox* liftOnly_ = nullptr;
   QCheckBox* showCodeCheck_ = nullptr;
   FloorPlanView* plan_ = nullptr;
   FloorLegend* legend_ = nullptr;
