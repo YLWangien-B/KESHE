@@ -48,7 +48,7 @@ namespace shared {
 // 共享区文件头的魔数与布局版本。两端编译产物不一致时靠它们立刻发现，
 // 而不是把内存按错误的布局解释成垃圾数据。
 constexpr uint32_t kMagic = 0x44505348u;  // 'H' 'S' 'P' 'D'（小端）
-constexpr uint32_t kLayoutVersion = 4u;  // 4：BookStatus 增加了 RESCHEDULED
+constexpr uint32_t kLayoutVersion = 5u;  // 5：在 Hospital 末尾增加凭证签到与变更通知
 
 struct Header {
   uint32_t magic;           // 必须等于 kMagic

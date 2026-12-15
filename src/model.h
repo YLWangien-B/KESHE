@@ -109,12 +109,26 @@ struct Waiting {
   int calledCount;  // 已叫号次数：0 未叫，1 已叫，≥2 说明过号了
 };
 
+// 预约记录只追加、不删除。保留变更时的医生，连续换班也能还原当时的通知。
+// 新旧下标相同代表换班，newIndex 为 -1 代表停诊后未能改约。
+struct BookingNotice {
+  unsigned seq;
+  int oldIndex, newIndex;
+  int fromDoctor, toDoctor;
+  bool wasWaiting;
+};
+
+struct VisitState {
+  bool checkedIn[kMaxBook]{};  // 同一患者可在不同日期预约同一医生，按凭证关联签到
+  RingQueue<BookingNotice, kMaxBook> notices;
+  unsigned serial = 0;
+  unsigned readThrough[kMaxPatient]{};
+};
+
 // ================================ 数据总库 ================================
 // 全部数据表集中在一个对象里，各功能模块共享同一份数据，不会出现状态不一致。
 //
-// 体积：实测 sizeof(Hospital) = 370444 字节（约 361 KB）。这没有超过默认的
-//       1 MB 线程栈，但「将来加表就可能超」这件事是真的，所以程序里一律以
-//       「函数内静态对象」持有（放在静态存储区），不作为局部变量传来传去。
+// 总库持有定长表和索引，放在静态存储区或共享映射中。
 class Hospital {
  public:
   SeqList<Department, kMaxDept> depts;
@@ -145,7 +159,33 @@ class Hospital {
   int ticketSeq = 0;     // 凭证号自增序号
   int versionClock = 0;  // 版本时钟：任何号源变动都取一个新版本号
 
+  // 只在旧布局末尾追加，shared_db.cpp 能原样保留第 4 版已有的数据。
+  VisitState visits;
+
+  // 取消、停诊、换班都要撤掉对应凭证的排队记录，不能影响同医生的另一次预约。
+  // 调用前由业务层加锁。
+  bool withdrawCheckIn(int index) {
+    if (!visits.checkedIn[index]) return false;
+    visits.checkedIn[index] = false;
+    const Booking& b = bookings[index];
+    for (int i = 0; i < waiting.size(); ++i) {
+      const Waiting& w = waiting.at(i);
+      if (w.patient == b.patient && w.doctor == b.doctor) return waiting.removeAt(i);
+    }
+    return false;
+  }
+
+  void recordChange(int oldIndex, int newIndex, int from, int to, bool wasWaiting) {
+    BookingNotice change{++visits.serial, oldIndex, newIndex, from, to, wasWaiting};
+    if (visits.notices.full()) {
+      BookingNotice oldest;
+      visits.notices.pop(oldest);
+    }
+    visits.notices.push(change);
+  }
+
   void clear() {
+    visits = VisitState{};
     depts.clear();
     doctors.clear();
     patients.clear();

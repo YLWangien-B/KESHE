@@ -40,6 +40,7 @@ constexpr int kMaxStars = 5;
 // 为什么要限定「已完成」：只有真的看过病才有资格评价，否则患者可以
 // 随便刷分。就诊完成由管理端的「就诊完成」按钮触发（见 Queue::finish）。
 inline bool submit(Hospital& h, int bookingIndex, int stars) {
+  shared::Lock lock;
   if (bookingIndex < 0 || bookingIndex >= h.bookings.size()) return false;
   if (stars < kMinStars || stars > kMaxStars) return false;
 
@@ -188,12 +189,8 @@ inline int rank(const Hospital& h, int dept, int day, int slot, int* out, int ca
 // =============================================================================
 //  扩展 2 的后半句：换班
 //
-//  停诊是「这个时段没号了」，换班是「这个时段还是这些号，但换成另一位医生看」。
-//  所以换班不能像停诊那样取消预约 —— 号源要**带着预约一起转移**：
-//      · 原时段的 booked 清零，预约记录的 doctor 改成新医生
-//      · 新时段的 booked 增加相应数量
-//  患者那边什么都不用改，到院还是那个时间、那个诊室，只是医生换了。
-// =============================================================================
+//  同时段换班：原医生停止接诊，保留凭证，预约转到目标医生的诊室。
+//  已完成的就诊仍占用原时段的接诊量，只有有效预约消耗目标医生的余号。
 namespace Shift {
 
 enum Result {
@@ -207,7 +204,7 @@ enum Result {
 inline const char* resultText(int r) {
   switch (r) {
     case SHIFT_OK: return "换班成功";
-    case SHIFT_NO_SLOT: return "原时段没有排班";
+    case SHIFT_NO_SLOT: return "原时段没有排班或已停诊";
     case SHIFT_BAD_TARGET: return "目标医生在该时段没有出诊（或已停诊）";
     case SHIFT_SAME: return "原医生与目标医生是同一个人";
     case SHIFT_NO_ROOM: return "目标时段余号不足以接收这些预约";
@@ -223,7 +220,8 @@ struct ShiftResult {
 // 把 (fromDoctor, day, slot) 的坐诊医生换成 toDoctor。
 inline ShiftResult transfer(Hospital& h, int fromDoctor, int day, int slot, int toDoctor) {
   ShiftResult r;
-  if (!h.hasSchedule(fromDoctor, day, slot)) return r;
+  shared::Lock lock;
+  if (!h.hasSchedule(fromDoctor, day, slot) || h.slot(fromDoctor, day, slot).stopped) return r;
   if (fromDoctor == toDoctor) {
     r.result = SHIFT_SAME;
     return r;
@@ -232,8 +230,6 @@ inline ShiftResult transfer(Hospital& h, int fromDoctor, int day, int slot, int 
     r.result = SHIFT_BAD_TARGET;
     return r;
   }
-
-  shared::Lock lock;
 
   ScheduleSlot& from = h.slot(fromDoctor, day, slot);
   ScheduleSlot& to = h.slot(toDoctor, day, slot);
@@ -257,14 +253,16 @@ inline ShiftResult transfer(Hospital& h, int fromDoctor, int day, int slot, int 
   for (int i = 0; i < h.bookings.size(); ++i) {
     Booking& b = h.bookings[i];
     if (b.doctor == fromDoctor && b.day == day && b.slot == slot && b.status == BOOKED) {
+      const bool wasWaiting = h.withdrawCheckIn(i);
+      h.recordChange(i, i, fromDoctor, toDoctor, wasWaiting);
       b.doctor = toDoctor;
       shared::logOp(shared::OP_SHIFT, b.patient, toDoctor, 0);
     }
   }
 
-  // 号源跟着走：原时段清空，新时段加上
   to.booked += count;
-  from.booked = 0;
+  from.booked -= count;
+  from.stopped = true;
   to.version = ++h.versionClock;
   from.version = ++h.versionClock;
 
@@ -279,21 +277,7 @@ inline ShiftResult transfer(Hospital& h, int fromDoctor, int day, int slot, int 
 }  // namespace Shift
 
 // =============================================================================
-//  扩展 2：停诊 / 换班通知
-//
-//  「通知」在本系统里的落地方式：把该时段已预约的记录状态改成 STOPPED_CANCEL，
-//  患者端在「预约管理」里就能看到「因停诊取消，请改约」。
-//  没有做真正的消息推送（那需要服务端与公网），这一点在文档里如实说明。
-// =============================================================================
-// =============================================================================
-//  健壮性 / 实用：预约冲突检测
-//
-//  同一个人不可能同时出现在两个诊室。但系统里没有任何东西阻止患者
-//  在「周一上午」约两个不同科室的医生 —— 到那天两份凭证都有效，两边都能
-//  签到，人却只有一个。这是真实使用中一定会踩到的坑。
-//
-//  判据只看 day + slot：具体星期几、上午还是下午，同一时段只能有一张有效预约。
-// =============================================================================
+//  字符界面和 Qt 共用同一套预约操作。
 namespace BookingOps {
 
 // 同一患者在同一时段是否已经有「已预约」的记录。
@@ -308,16 +292,113 @@ inline const char* sameSlotConflict(const Hospital& h, int patient, int day, int
   return nullptr;
 }
 
+enum Result { OK, INVALID, CONFLICT, STOPPED, FULL, TABLE_FULL, NOT_FOUND, NOT_ACTIVE };
+
+struct Receipt {
+  Result result = INVALID;
+  Booking booking{};
+  int left = 0;
+};
+
+// 在持锁期间创建记录。自动改约也走这条路径，只有落表成功才消耗凭证号和余号。
+inline int appendLocked(Hospital& h, int patient, int doctor, int day, int slot) {
+  Booking b{};
+  std::snprintf(b.ticket, sizeof(b.ticket), "TK%04d", h.ticketSeq + 1);
+  b.patient = patient;
+  b.doctor = doctor;
+  b.day = day;
+  b.slot = slot;
+  b.status = BOOKED;
+  const int index = h.bookings.push(b);
+  if (index < 0) return -1;
+  ++h.ticketSeq;
+  ScheduleSlot& s = h.slot(doctor, day, slot);
+  ++s.booked;
+  s.version = ++h.versionClock;
+  return index;
+}
+
+inline Receipt create(Hospital& h, int patient, int doctor, int day, int slot) {
+  shared::Lock lock;
+  Receipt r;
+  if (patient < 0 || patient >= h.patients.size() || !h.hasSchedule(doctor, day, slot)) return r;
+  const char* dup = sameSlotConflict(h, patient, day, slot);
+  if (dup) {
+    r.result = CONFLICT;
+    std::snprintf(r.booking.ticket, sizeof(r.booking.ticket), "%s", dup);
+  } else if (h.slot(doctor, day, slot).stopped) {
+    r.result = STOPPED;
+  } else if (h.remaining(doctor, day, slot) <= 0) {
+    r.result = FULL;
+  } else {
+    const int i = appendLocked(h, patient, doctor, day, slot);
+    if (i < 0) {
+      r.result = TABLE_FULL;
+      return r;
+    }
+    r.result = OK;
+    r.booking = h.bookings[i];
+    r.left = h.remaining(doctor, day, slot);
+    shared::logOp(shared::OP_BOOK, patient, doctor, i);
+    shared::bump();
+  }
+  return r;
+}
+
+inline const char* errorText(Result r) {
+  switch (r) {
+    case CONFLICT: return "该时段已有预约，请改选其他时段。";
+    case STOPPED: return "该时段已停诊，请重新选择。";
+    case FULL: return "该时段号源已满，请重新选择。";
+    case TABLE_FULL: return "预约记录表已满，预约失败。";
+    case NOT_FOUND: return "没有找到该凭证号。";
+    case NOT_ACTIVE: return "该预约已失效或已完成，无法取消。";
+    default: return "患者不存在或该时段不出诊。";
+  }
+}
+
+inline Receipt cancel(Hospital& h, int patient, const char* ticket) {
+  shared::Lock lock;
+  Receipt r;
+  r.result = NOT_FOUND;
+  for (int i = 0; i < h.bookings.size(); ++i) {
+    Booking& b = h.bookings[i];
+    if (b.patient != patient || std::strcmp(b.ticket, ticket) != 0) continue;
+    if (b.status != BOOKED) {
+      r.result = NOT_ACTIVE;
+      return r;
+    }
+    h.withdrawCheckIn(i);
+    if (h.hasSchedule(b.doctor, b.day, b.slot)) {
+      ScheduleSlot& s = h.slot(b.doctor, b.day, b.slot);
+      if (s.booked > 0) --s.booked;
+      s.version = ++h.versionClock;
+    }
+    b.status = CANCELLED;
+    r.result = OK;
+    r.booking = b;
+    r.left = h.remaining(b.doctor, b.day, b.slot);
+    shared::logOp(shared::OP_CANCEL, patient, b.doctor, i);
+    shared::bump();
+    return r;
+  }
+  return r;
+}
+
+// 只确认打开通知列表时已展示的记录，期间新到的通知仍保持未读。
+inline void acknowledge(Hospital& h, int patient, unsigned through) {
+  shared::Lock lock;
+  if (patient < 0 || patient >= h.patients.size() || through > h.visits.serial ||
+      through <= h.visits.readThrough[patient]) return;
+  h.visits.readThrough[patient] = through;
+  shared::bump();
+}
+
 }  // namespace BookingOps
 
 namespace StopClinic {
 
-// 把某医生某时段设为停诊，并把该时段所有「已预约」的记录标记为「因停诊取消」。
-// 返回受影响的预约条数；-1 表示该时段本来就没有排班。
-//
-// 整个「置停诊 + 遍历预约 + 改状态」在同一个临界区里完成，
-// 否则患者端可能正好在中间插进来抢到一个本该停掉的号。
-// 停诊的结果统计（比只返回一个数更有用：管理者要知道改约成功几个、几个没着落）
+// 停诊与自动改约使用同一个临界区。
 struct StopResult {
   int affected = 0;     // 受影响（原本已预约）的条数
   int rescheduled = 0;  // 成功自动改约的条数
@@ -333,12 +414,12 @@ struct StopResult {
 //
 // 为什么是这个顺序：尽量少改动患者已经记住的信息 ——
 // 先保住医生和日期、换时段；再保住医生和时段、换日期；最后才换医生。
-inline bool findAlternative(const Hospital& h, int doctor, int day, int slot, int* outDoctor,
+inline bool findAlternative(const Hospital& h, int patient, int doctor, int day, int slot, int* outDoctor,
                             int* outDay, int* outSlot) {
   // ① 同医生 同一天 另一个时段
   for (int s2 = 0; s2 < 2; ++s2) {
     if (s2 == slot) continue;
-    if (h.remaining(doctor, day, s2) > 0) {
+    if (h.remaining(doctor, day, s2) > 0 && !BookingOps::sameSlotConflict(h, patient, day, s2)) {
       *outDoctor = doctor;
       *outDay = day;
       *outSlot = s2;
@@ -348,7 +429,7 @@ inline bool findAlternative(const Hospital& h, int doctor, int day, int slot, in
   // ② 同医生 其它天 同一时段
   for (int d2 = 0; d2 < kMaxDay; ++d2) {
     if (d2 == day) continue;
-    if (h.remaining(doctor, d2, slot) > 0) {
+    if (h.remaining(doctor, d2, slot) > 0 && !BookingOps::sameSlotConflict(h, patient, d2, slot)) {
       *outDoctor = doctor;
       *outDay = d2;
       *outSlot = slot;
@@ -356,6 +437,7 @@ inline bool findAlternative(const Hospital& h, int doctor, int day, int slot, in
     }
   }
   // ③ 同科室 其它医生 同一天 同一时段
+  if (BookingOps::sameSlotConflict(h, patient, day, slot)) return false;
   const int dept = h.doctors[doctor].dept;
   for (int doc2 = 0; doc2 < h.doctors.size(); ++doc2) {
     if (doc2 == doctor) continue;
@@ -377,12 +459,12 @@ inline bool findAlternative(const Hospital& h, int doctor, int day, int slot, in
 // 原记录标记为「已改约」留痕。这样管理者一条操作就把事情办完了。
 inline StopResult applyAndReschedule(Hospital& h, int doctor, int day, int slot) {
   StopResult r;
+  shared::Lock lock;
   if (!h.hasSchedule(doctor, day, slot)) {
     r.valid = false;
     return r;
   }
 
-  shared::Lock lock;
   ScheduleSlot& s = h.slot(doctor, day, slot);
   if (s.stopped) return r;  // 已经停诊了
 
@@ -401,40 +483,22 @@ inline StopResult applyAndReschedule(Hospital& h, int doctor, int day, int slot)
     ++r.affected;
     if (s.booked > 0) --s.booked;
 
+    const bool wasWaiting = h.withdrawCheckIn(i);
+    // 先释放旧凭证，才能在第三级尝试原时段的其他医生。
+    b.status = STOPPED_CANCEL;
     int nd = -1, nday = -1, nslot = -1;
-    if (!findAlternative(h, doctor, day, slot, &nd, &nday, &nslot)) {
-      // 没有可改约的时段：只能标记为「因停诊取消」，让患者自己重约
-      b.status = STOPPED_CANCEL;
-      ++r.failed;
-      shared::logOp(shared::OP_STOP, b.patient, doctor, i);
-      continue;
-    }
-
-    // 原记录留痕
-    b.status = RESCHEDULED;
-    const int patient = b.patient;
-
-    // 新记录：新凭证 + 新时段
-    Booking nb;
-    std::snprintf(nb.ticket, sizeof(nb.ticket), "TK%04d", ++h.ticketSeq);
-    nb.patient = patient;
-    nb.doctor = nd;
-    nb.day = nday;
-    nb.slot = nslot;
-    nb.status = BOOKED;
-    nb.rated = 0;
-    if (h.bookings.push(nb) >= 0) {
-      // 新时段占号
-      ScheduleSlot& ns = h.slot(nd, nday, nslot);
-      ++ns.booked;
-      ns.version = ++h.versionClock;
+    int next = -1;
+    if (findAlternative(h, b.patient, doctor, day, slot, &nd, &nday, &nslot))
+      next = BookingOps::appendLocked(h, b.patient, nd, nday, nslot);
+    if (next >= 0) {
+      b.status = RESCHEDULED;
       ++r.rescheduled;
-      shared::logOp(shared::OP_RESCHEDULE, patient, nd, nday);
+      shared::logOp(shared::OP_RESCHEDULE, b.patient, nd, next);
     } else {
-      // 预约表满了：改约失败，退回「因停诊取消」
-      b.status = STOPPED_CANCEL;
       ++r.failed;
+      shared::logOp(shared::OP_STOP_CANCEL, b.patient, doctor, i);
     }
+    h.recordChange(i, next, doctor, next < 0 ? -1 : nd, wasWaiting);
   }
 
   shared::logOp(shared::OP_STOP, -1, doctor, r.affected);

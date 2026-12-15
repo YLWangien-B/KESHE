@@ -1,0 +1,84 @@
+// 业务回归只装载 _test/data，所有变更都在本进程内完成。
+#include <cstdio>
+#include <cstring>
+#include "load.h"
+#include "service.h"
+#include "service_extra.h"
+#include "service_queue.h"
+
+static int checks = 0;
+#define CHECK(expr) do { ++checks; if (!(expr)) { \
+  std::printf("[FAIL] line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
+
+int main() {
+  Hospital& h = db();
+  auto load = [&]() { return Loader::loadAll(h, "_test/data") &&
+      !Loader::errorCount() && !Loader::overflowCount(); };
+  CHECK(load());
+  CHECK(h.doctors.size() == 36 && h.depts.size() == 12 && h.patients.size() == 12);
+  CHECK(h.symptomGraph.edgeCount() == 64 && h.rooms.size() == 48);
+  const int a = h.findPatient("P1"), b = h.findPatient("P2");
+  const int x = h.findDoctor("D1"), y = h.findDoctor("D3");
+  CHECK(a >= 0 && b >= 0 && x >= 0 && y >= 0);
+  const auto route = Route::between(h, h.findRoom("RA101"), h.findRoom("RA209"));
+  CHECK(route.found && route.totalDistance == 70 && route.floorChanges == 1);
+  CHECK(!Route::between(h, -1, 0).found);
+
+  auto book = [&](int p, int doc, int day) { return BookingOps::create(h, p, doc, day, 0).result; };
+  CHECK(book(a, x, -1) == BookingOps::INVALID);
+  CHECK(book(a, x, 0) == BookingOps::OK);
+  CHECK(book(a, y, 0) == BookingOps::CONFLICT);
+  CHECK(book(a, x, 2) == BookingOps::OK);
+  CHECK(Queue::checkIn(h, a, x, 1) == QUEUE_OK);
+  CHECK(Queue::checkIn(h, a, x, 0) == QUEUE_DUP);
+  CHECK(BookingOps::cancel(h, b, "TK0001").result == BookingOps::NOT_FOUND);
+  const auto stopped = StopClinic::applyAndReschedule(h, x, 0, 0);
+  CHECK(stopped.rescheduled == 1 && !stopped.failed);
+  CHECK(h.bookings[0].status == RESCHEDULED && h.bookings[2].day == 4);
+  CHECK(h.visits.notices.at(0).newIndex == 2);
+  CHECK(h.visits.checkedIn[1] && h.waiting.size() == 1);
+  CHECK(book(b, x, 0) == BookingOps::STOPPED);
+  CHECK(StopClinic::resume(h, x, 0, 0));
+  CHECK(h.remaining(x, 0, 0) == 15);
+  CHECK(!Rating::submit(h, 1, 5));
+  int who = -1;
+  CHECK(Queue::callNext(h, x, who) == QUEUE_OK && who == a);
+  CHECK(Queue::finish(h, a, x) == QUEUE_OK);
+  CHECK(h.bookings[1].status == FINISHED && h.bookings[2].status == BOOKED);
+  CHECK(Rating::submit(h, 1, 5) && !Rating::submit(h, 1, 4));
+  CHECK(Rating::average10(h.doctors[x]) == 50);
+  CHECK(Queue::checkIn(h, a, x, 2) == QUEUE_OK);
+  CHECK(Shift::transfer(h, x, 4, 0, y).moved == 1);
+  CHECK(h.bookings[2].doctor == y && !std::strcmp(h.bookings[2].ticket, "TK0003"));
+  CHECK(h.slot(x, 4, 0).stopped && h.remaining(y, 4, 0) == 8);
+  CHECK(h.waiting.empty() && !h.visits.checkedIn[2]);
+  CHECK(Queue::checkIn(h, a, x, 2) == QUEUE_BAD_TICKET);
+  CHECK(h.visits.notices.size() == 2 && h.visits.notices.at(1).wasWaiting);
+  BookingOps::acknowledge(h, a, 1);
+  CHECK(h.visits.readThrough[a] == 1 && h.visits.readThrough[b] == 0);
+  CHECK(Queue::checkIn(h, a, y, 2) == QUEUE_OK);
+  CHECK(BookingOps::cancel(h, a, "TK0003").left == 9);
+  CHECK(h.waiting.empty() && !h.visits.checkedIn[2]);
+  CHECK(BookingOps::cancel(h, a, "TK0003").result == BookingOps::NOT_ACTIVE);
+  CHECK(Health::check(h).ok());
+
+  CHECK(load());
+  CHECK(book(a, x, 0) == BookingOps::OK);
+  h.slot(y, 0, 0).booked = h.slot(y, 0, 0).quota;
+  CHECK(Shift::transfer(h, x, 0, 0, y).result == Shift::SHIFT_NO_ROOM);
+  CHECK(h.bookings[0].doctor == x && !h.slot(x, 0, 0).stopped && !h.visits.serial);
+  for (int d = 1; d < kMaxDay; ++d)
+    if (h.hasSchedule(x, d, 0)) h.slot(x, d, 0).stopped = true;
+  CHECK(StopClinic::applyAndReschedule(h, x, 0, 0).failed == 1);
+  CHECK(h.bookings[0].status == STOPPED_CANCEL && h.visits.notices.at(0).newIndex < 0);
+  CHECK(load());
+  h.slot(x, 0, 0).quota = 1;
+  CHECK(book(a, x, 0) == BookingOps::OK && book(b, x, 0) == BookingOps::FULL);
+  while (!h.bookings.full()) { Booking dummy{}; dummy.status = CANCELLED; h.bookings.push(dummy); }
+  const int version = h.versionClock;
+  CHECK(book(b, y, 0) == BookingOps::TABLE_FULL);
+  CHECK(h.ticketSeq == 1 && h.versionClock == version && h.remaining(y, 0, 0) == 9);
+  CHECK(StopClinic::applyAndReschedule(h, x, 0, 0).failed == 1 && h.ticketSeq == 1);
+  std::printf("[PASS] %d checks\n", checks);
+  return 0;
+}

@@ -6,9 +6,7 @@ rem  Usage (from anywhere):  tools\check.bat
 rem
 rem  What it does:
 rem    1. builds hospital.exe if missing
-rem    2. feeds _test\in.txt to hospital.exe (drives all seven features plus a
-rem       few edge cases: unknown code, cancelled ticket, same start/end room,
-rem       pass-the-queue twice, empty doctor list for a department)
+rem    2. runs all seven console features with isolated fixtures in _test/data
 rem    3. compares the output to _test\expected.txt line by line
 rem
 rem  Exit code 0 = identical, 1 = differences (line numbers printed).
@@ -39,8 +37,8 @@ if not exist "%ROOT%\_test\in.txt" (
     exit /b 1
 )
 
-pushd "%ROOT%"
-"build\hospital.exe" data < "_test\in.txt" > "_test\actual.txt" 2>&1
+pushd "%ROOT%\_test" || exit /b 1
+"..\build\hospital.exe" data < "in.txt" > "actual.txt" 2>&1
 set "RC=!errorlevel!"
 popd
 

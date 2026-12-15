@@ -289,6 +289,7 @@ inline void doQueue() {
 
     int c = -1;
     if (!readIntInRange(0, 5, c)) {
+      if (std::feof(stdin)) return;
       std::printf("\n请输入 0 到 5 之间的序号。\n");
       continue;
     }

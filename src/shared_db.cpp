@@ -7,6 +7,7 @@
  * ========================================================================== */
 #include "shared_db.h"
 
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -22,7 +23,7 @@ namespace {
 
 // 共享内核对象的名字。Local\ 前缀表示「同一个登录会话内可见」，
 // 比 Global\ 更安全（后者跨会话，且某些情况下需要额外权限）。
-constexpr wchar_t kMapName[] = L"Local\\HospitalSharedState";
+// 按实际文件共享映射，不同数据目录不能共用同一个内核映射名。
 constexpr wchar_t kMutexName[] = L"Local\\HospitalSharedMutex";
 
 // 本进程自己的心跳槽下标（-1 = 没加入）
@@ -108,26 +109,47 @@ bool open(const char* dataDir) {
     return false;
   }
 
-  // ---- 保证文件至少有 sizeof(Block) 那么大 ----
-  // CreateFileMapping 会按请求的大小映射，但文件只有 0 字节时行为不直观，
-  // 所以显式扩展一次，长度不对就重设。
-  LARGE_INTEGER want;
-  want.QuadPart = static_cast<LONGLONG>(sizeof(Block));
-  LARGE_INTEGER have;
-  if (!GetFileSizeEx(g_file, &have) || have.QuadPart != want.QuadPart) {
-    if (!SetFilePointerEx(g_file, want, nullptr, FILE_BEGIN) || !SetEndOfFile(g_file)) {
-      std::printf("[共享] 扩展共享数据文件失败（错误码 %lu）\n", GetLastError());
-      CloseHandle(g_file);
-      g_file = INVALID_HANDLE_VALUE;
-      ReleaseMutex(g_mutex);
-      return false;
+  // 第 4 版的 Hospital 后面紧跟审计和心跳。扩展文件前校验原始布局，
+  // 遇到不认识的文件直接退出共享模式，不能截断或重新初始化用户数据。
+  constexpr size_t oldHospital = offsetof(Hospital, visits);
+  constexpr size_t oldTail = sizeof(Header) + oldHospital;
+  constexpr size_t oldSize = oldTail + sizeof(Block::ops) + sizeof(Block::peers);
+  LARGE_INTEGER want{}, have{};
+  want.QuadPart = sizeof(Block);
+  bool upgrade = false;
+  auto abandon = []() {
+    CloseHandle(g_file);
+    g_file = INVALID_HANDLE_VALUE;
+    ReleaseMutex(g_mutex);
+    CloseHandle(g_mutex);
+    g_mutex = nullptr;
+    return false;
+  };
+  if (!GetFileSizeEx(g_file, &have)) return abandon();
+  if (have.QuadPart != 0) {
+    Header saved{};
+    DWORD bytes = 0;
+    if (!ReadFile(g_file, &saved, sizeof(saved), &bytes, nullptr) || bytes != sizeof(saved))
+      return abandon();
+    upgrade = saved.magic == kMagic && saved.initialized == 1 && saved.layoutVersion == 4 &&
+              saved.sizeofHospital == oldHospital && have.QuadPart == oldSize;
+    if (!upgrade && (have.QuadPart != want.QuadPart || saved.magic != kMagic ||
+                     saved.layoutVersion != kLayoutVersion || saved.sizeofHospital != sizeof(Hospital) ||
+                     saved.initialized != 1)) {
+      std::printf("[共享] 现有文件布局不兼容，已保留原文件。\n");
+      return abandon();
     }
+  }
+  if (have.QuadPart != want.QuadPart &&
+      (!SetFilePointerEx(g_file, want, nullptr, FILE_BEGIN) || !SetEndOfFile(g_file))) {
+    std::printf("[共享] 扩展共享数据文件失败（错误码 %lu）\n", GetLastError());
+    return abandon();
   }
 
   // ---- 映射 ----
   g_map = CreateFileMappingW(g_file, nullptr, PAGE_READWRITE,
                              static_cast<DWORD>(want.QuadPart >> 32),
-                             static_cast<DWORD>(want.QuadPart & 0xFFFFFFFFu), kMapName);
+                             static_cast<DWORD>(want.QuadPart & 0xFFFFFFFFu), nullptr);
   if (g_map == nullptr) {
     std::printf("[共享] 创建文件映射失败（错误码 %lu）\n", GetLastError());
     CloseHandle(g_file);
@@ -149,17 +171,31 @@ bool open(const char* dataDir) {
 
   g_block = static_cast<Block*>(view);
 
+  if (upgrade) {
+    auto* raw = static_cast<unsigned char*>(view);
+    std::memmove(raw + offsetof(Block, ops), raw + oldTail, oldSize - oldTail);
+    Hospital& h = g_block->hospital;
+    new (&h.visits) VisitState{};
+    // 旧版只有患者和医生。沿用旧版完成就诊时「第一张有效预约」的规则。
+    for (int i = 0; i < h.waiting.size(); ++i) {
+      const Waiting& w = h.waiting.at(i);
+      for (int j = 0; j < h.bookings.size(); ++j) {
+        const Booking& b = h.bookings[j];
+        if (b.status == BOOKED && b.patient == w.patient && b.doctor == w.doctor) {
+          h.visits.checkedIn[j] = true;
+          break;
+        }
+      }
+    }
+    g_block->header.sizeofHospital = sizeof(Hospital);
+    g_block->header.layoutVersion = kLayoutVersion;
+    std::printf("[共享] 已保留旧版预约、候诊与审计记录。\n");
+  }
+
   // ---- 判断要不要初始化 ----
   if (headerUsable(g_block)) {
     std::printf("[共享] 复用已有的共享数据（写操作计数 %u）\n", g_block->header.generation);
   } else {
-    // 第一次启动：把文本数据装进共享区
-    if (g_block->header.magic == kMagic &&
-        g_block->header.sizeofHospital != static_cast<uint32_t>(sizeof(Hospital))) {
-      std::printf("[共享] 警告：已有的共享数据布局不一致"
-                  "（文件里 %u 字节，本程序 %u 字节），将重新装载。\n",
-                  g_block->header.sizeofHospital, static_cast<uint32_t>(sizeof(Hospital)));
-    }
     std::printf("[共享] 首次初始化共享数据区：%s\n", path);
     resetBlock(g_block);
     if (!Loader::loadAll(g_block->hospital, dataDir)) {
@@ -168,10 +204,10 @@ bool open(const char* dataDir) {
       g_block = nullptr;
       CloseHandle(g_map);
       g_map = nullptr;
-      CloseHandle(g_file);
-      g_file = INVALID_HANDLE_VALUE;
-      ReleaseMutex(g_mutex);
-      return false;
+      // 装载失败时恢复新文件为空，修好文本后可以重新初始化。
+      LARGE_INTEGER zero{};
+      if (SetFilePointerEx(g_file, zero, nullptr, FILE_BEGIN)) SetEndOfFile(g_file);
+      return abandon();
     }
     fillHeader(g_block);
     std::printf("[共享] 初始化完成（共享区 %d 字节，其中数据总库 %d 字节）\n",

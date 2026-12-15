@@ -357,10 +357,8 @@ void SchedulePage::onStopClicked() {
   // 把影响说清楚再让操作者确认 —— 停诊会取消别人的预约，不该一点就生效
   const QString detail =
       QStringLiteral("确定把 <b>%1</b> %2 设为停诊吗？<br><br>"
-                     "该时段当前有 <b>%3</b> 条已预约记录，"
-                     "停诊后它们会被标记为「因停诊取消」并通知患者改约。<br><br>"
-                     "（号源不会自动恢复给这些患者 —— 停诊期间号已经被别人约走了，"
-                     "只能让他们重新预约。）")
+                     "已用号源 %3 个。系统会为有效预约寻找无冲突的替代时段，并向患者发送站内提醒。"
+                     "无法改约时原凭证将取消。已签到者需重新签到。")
           .arg(doctorName(h, selDoctor_), when)
           .arg(booked);
 
@@ -440,8 +438,12 @@ void SchedulePage::onShiftClicked() {
                    c);
   }
   form->addRow(QStringLiteral("换成："), combo);
-  const int booked = h.slot(from, selDay_, selSlot_).booked;
-  form->addRow(new QLabel(QStringLiteral("该时段现有 %1 条预约，会一起转给新医生。")
+  int booked = 0;
+  for (int i = 0; i < h.bookings.size(); ++i) {
+    const Booking& b = h.bookings[i];
+    if (b.doctor == from && b.day == selDay_ && b.slot == selSlot_ && b.status == BOOKED) ++booked;
+  }
+  form->addRow(new QLabel(QStringLiteral("原医生该时段将停止接诊。%1 条预约保留凭证并转给新医生。\n患者将收到诊室变更提醒，已签到者需重新签到。")
                               .arg(booked),
                           &dlg));
   auto* box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);

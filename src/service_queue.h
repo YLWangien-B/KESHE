@@ -33,6 +33,7 @@
 // 候诊操作的结果，供界面给出准确的提示
 enum QueueResult {
   QUEUE_OK = 0,            // 成功
+  QUEUE_BAD_TICKET = 7,  // 预约已变更或失效
   QUEUE_FULL = 1,          // 队列已满
   QUEUE_EMPTY = 2,         // 该医生没有候诊患者
   QUEUE_DUP = 3,           // 该患者已经在队列里了
@@ -45,9 +46,25 @@ class Queue {
  public:
   // ---------------------------- 签到入队 ----------------------------
   // 排队号在同一个医生内从 1 开始递增；同一患者不能重复排队。
-  static QueueResult checkIn(Hospital& h, int patient, int doctor) {
+  static QueueResult checkIn(Hospital& h, int patient, int doctor, int booking = -1) {
     shared::Lock lock;  // 跨进程互斥：另一端可能正在叫号
-    return checkInImpl(h, patient, doctor);
+    // Qt 传具体凭证；字符界面的现场签到仍允许无预约，默认关联第一张有效凭证。
+    if (booking >= 0) {
+      if (booking >= h.bookings.size()) return QUEUE_BAD_TICKET;
+      const Booking& b = h.bookings[booking];
+      if (b.patient != patient || b.doctor != doctor || b.status != BOOKED) return QUEUE_BAD_TICKET;
+    } else {
+      for (int i = 0; i < h.bookings.size(); ++i) {
+        const Booking& b = h.bookings[i];
+        if (b.patient == patient && b.doctor == doctor && b.status == BOOKED) {
+          booking = i;
+          break;
+        }
+      }
+    }
+    const QueueResult r = checkInImpl(h, patient, doctor);
+    if (r == QUEUE_OK && booking >= 0) h.visits.checkedIn[booking] = true;
+    return r;
   }
 
   // ---------------------------- 叫号 ----------------------------
@@ -87,7 +104,8 @@ class Queue {
     // 只有真的看完病，患者才有资格评价医生（否则可以随便刷分）。
     for (int k = 0; k < h.bookings.size(); ++k) {
       Booking& b = h.bookings[k];
-      if (b.patient == patient && b.doctor == doctor && b.status == BOOKED) {
+      if (h.visits.checkedIn[k] && b.patient == patient && b.doctor == doctor && b.status == BOOKED) {
+        h.visits.checkedIn[k] = false;
         b.status = FINISHED;
         break;
       }

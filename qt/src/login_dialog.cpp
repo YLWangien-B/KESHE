@@ -24,7 +24,7 @@ LoginDialog::LoginDialog(QWidget* parent) : QDialog(parent) {
   auto* layout = new QVBoxLayout(this);
 
   auto* title = new QLabel(QStringLiteral("医院门诊预约与智能导诊系统"), this);
-  title->setStyleSheet(QStringLiteral("font-size:18px;font-weight:bold;color:#3b6ea8;"));
+  title->setStyleSheet(QStringLiteral("font-size:18px;font-weight:bold;color:#d9ecfa;"));
   layout->addWidget(title);
 
   layout->addWidget(makeHint(QStringLiteral(
@@ -44,6 +44,7 @@ LoginDialog::LoginDialog(QWidget* parent) : QDialog(parent) {
   auto* btnRow = new QHBoxLayout();
   btnRow->addStretch(1);
   auto* loginBtn = new QPushButton(QStringLiteral("登录"), this);
+  loginBtn->setObjectName(QStringLiteral("primary"));
   loginBtn->setDefault(true);
   loginBtn->setMinimumWidth(90);
   auto* quitBtn = new QPushButton(QStringLiteral("退出"), this);
@@ -78,7 +79,7 @@ void LoginDialog::onLogin() {
     tipLabel_->setText(QStringLiteral(
         "<span style='color:#b04a4a;'>没有找到「%1」的建档记录。</span><br>"
         "请先到医院服务台登记（管理端 →「人员管理」→ 新增患者）。")
-                           .arg(name));
+                           .arg(name.toHtmlEscaped()));
     return;
   }
 

@@ -3,6 +3,7 @@ rem ============================================================================
 rem  build.bat - build the project with MSVC (Visual Studio 2022)
 rem
 rem  usage: build.bat             -> build\hospital.exe     (console UI)
+rem         build.bat test        -> compile and run service tests
 rem         build.bat gen         -> build\gen_data.exe
 rem         build.bat clean       -> remove the build directory
 rem
@@ -30,6 +31,7 @@ if "%TARGET%"=="" set "TARGET=hospital"
 if /I "%TARGET%"=="clean" goto :do_clean
 if /I "%TARGET%"=="hospital" goto :do_build
 if /I "%TARGET%"=="gen" goto :do_build
+if /I "%TARGET%"=="test" goto :do_build
 
 echo [ERROR] unknown target: %TARGET%
 echo.
@@ -79,6 +81,17 @@ set "RC=0"
 
 if /I "%TARGET%"=="gen" (
     cl %CFLAGS% /Fe:gen_data.exe /Fo:gen_data.obj "%ROOT%\tools\gen_data.cpp"
+    set "RC=!errorlevel!"
+    popd
+    exit /b !RC!
+)
+
+if /I "%TARGET%"=="test" (
+    cl %CFLAGS% /Fe:selftest.exe "%ROOT%\tools\selftest.cpp" "%ROOT%\src\db.cpp" "%ROOT%\src\shared_db.cpp"
+    if errorlevel 1 exit /b 1
+    popd
+    pushd "%ROOT%"
+    "build\selftest.exe"
     set "RC=!errorlevel!"
     popd
     exit /b !RC!

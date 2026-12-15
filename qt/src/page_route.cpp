@@ -151,6 +151,11 @@ void RoutePage::refreshPage() {
   st.routeFrom = fromCombo_->currentData().toInt();
   st.routeTo = toCombo_->currentData().toInt();
 
+  if (st.jumpToRoom) {
+    st.jumpToRoom = false;
+    applyRouteQuery();
+    return;
+  }
   fillRouteTable();
   syncPlanToState();
 }

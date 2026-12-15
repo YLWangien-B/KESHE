@@ -232,60 +232,17 @@ void BookingPage::onBook() {
   const int doctor = doctorCombo_->currentData().toInt();
   if (doctor < 0 || doctor >= h.doctors.size()) return;
 
-  // ---- 检查 + 扣减（临界区）----
-  // 拆成两个程序之后，「检查与扣减之间不让出执行权」这个前提不再成立 ——
-  // 另一端的程序可能正好也在改同一份数据。所以外面套一把跨进程锁。
-  // 注意：锁里**不能弹对话框**（那是模态的，会把另一端卡住），
-  // 所以失败原因先记下来，出了作用域再提示。
-  const char* failText = nullptr;
-  char dupBuf[160] = {0};
-  Booking b;
-  {
-    shared::Lock lock;  // 跨进程互斥（单进程模式下是空操作）
-
-    // ① 冲突检测：同一时段只能有一张有效预约
-    const char* dup = BookingOps::sameSlotConflict(h, patient, st.day, st.slot);
-    ScheduleSlot& s = h.slot(doctor, st.day, st.slot);
-    if (dup != nullptr) {
-      std::snprintf(dupBuf, sizeof(dupBuf),
-                    "你在该时段已有预约 %s，不能重复预约。请先到「预约管理」取消原预约。",
-                    dup);
-      failText = dupBuf;
-    } else if (!h.hasSchedule(doctor, st.day, st.slot)) {
-      failText = "该时段不出诊，预约失败";
-    } else if (s.stopped) {
-      failText = "该时段已停诊，预约失败";
-    } else if (s.quota - s.booked <= 0) {
-      failText = "该时段号源已满，预约失败";
-    } else {
-      // 扣减 + 递增版本号（让此前看到的余号信息作废）
-      ++s.booked;
-      s.version = ++h.versionClock;
-
-      std::snprintf(b.ticket, sizeof(b.ticket), "TK%04d", ++h.ticketSeq);
-      b.patient = patient;
-      b.doctor = doctor;
-      b.day = st.day;
-      b.slot = st.slot;
-      b.status = BOOKED;
-      b.rated = 0;  // 还没评价过
-      if (h.bookings.push(b) < 0) {
-        // 记满之后回滚号源，否则这个号就永远被吃掉了
-        --s.booked;
-        failText = "预约记录表已满，预约失败";
-      } else {
-        shared::logOp(shared::OP_BOOK, patient, doctor, 0);
-        shared::bump();
-      }
-    }
-  }
-  if (failText != nullptr) {
-    notifier().error(QString::fromUtf8(failText));
+  const auto receipt = BookingOps::create(h, patient, doctor, st.day, st.slot);
+  if (receipt.result != BookingOps::OK) {
+    const QString text = QString::fromUtf8(BookingOps::errorText(receipt.result));
+    notifier().warn(text);
+    updateSlotInfo();
+    QMessageBox::information(this, QStringLiteral("预约未成功"), text);
     return;
   }
-
+  const Booking& b = receipt.booking;
   const Doctor& doc = h.doctors[doctor];
-  const int left = h.remaining(doctor, st.day, st.slot);
+  const int left = receipt.left;
 
   // ---- 凭证弹窗 ----
   QMessageBox box(this);
@@ -304,7 +261,7 @@ void BookingPage::onBook() {
                      "</table>")
           .arg(patientLabel(h, patient), deptName(h, doc.dept), QString::fromUtf8(doc.code),
                QString::fromUtf8(doc.name), QString::fromUtf8(doc.title), timeText(st.day, st.slot),
-               roomName(h, doc.room))
+               roomLabel(h, doc.room))
           .arg(left));
   QPushButton* goManage = box.addButton(QStringLiteral("查看我的预约"), QMessageBox::ActionRole);
   box.addButton(QStringLiteral("知道了"), QMessageBox::AcceptRole);

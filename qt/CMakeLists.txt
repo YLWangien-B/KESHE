@@ -32,6 +32,13 @@
 cmake_minimum_required(VERSION 3.16)
 project(HospitalQt LANGUAGES CXX)
 
+# 部分环境会把中文 MSVC 输出的 UTF-8 前缀按 GBK 读进缓存。
+# 修正后 Ninja 才能跟踪头文件，确保两个进程使用相同的数据布局。
+if(MSVC AND CMAKE_CL_SHOWINCLUDES_PREFIX MATCHES "^娉ㄦ剰:")
+    set(CMAKE_CL_SHOWINCLUDES_PREFIX "注意: 包含文件:  ")
+    set(CMAKE_CXX_CL_SHOWINCLUDES_PREFIX "${CMAKE_CL_SHOWINCLUDES_PREFIX}")
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)

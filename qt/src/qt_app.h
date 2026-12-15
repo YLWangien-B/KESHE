@@ -71,6 +71,10 @@ class MainWindow : public QMainWindow {
   void buildLogDock();
   void buildStatusBar();
   void updateStatusSummary();
+  void updateNotices();
+  void showNotices();
+  QPushButton* noticeBtn_ = nullptr;
+  QPushButton* noticeBanner_ = nullptr;
   void highlightNav(int groupIndex);
 
   QStackedWidget* stack_ = nullptr;

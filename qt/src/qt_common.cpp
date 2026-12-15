@@ -139,10 +139,10 @@ QColor deptColor(int dept) {
 //  排版辅助：把重复的 stylesheet 集中，页面里只写逻辑
 // -----------------------------------------------------------------------------
 QString styleTitle() {
-  return QStringLiteral("font-size:20px;font-weight:bold;color:#3b6ea8;");
+  return QStringLiteral("font-size:20px;font-weight:bold;color:#e6f3ff;");
 }
 
-QString styleHint() { return QStringLiteral("color:#8a9199;"); }
+QString styleHint() { return QStringLiteral("color:#a6b8c9;"); }
 
 QString styleDanger() { return QStringLiteral("color:#b04a4a;font-weight:bold;"); }
 

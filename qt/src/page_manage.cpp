@@ -93,7 +93,7 @@ void ManagePage::refreshPage() {
   Hospital& h = db();
   QtState& st = state();
 
-  const int keep = patientCombo_->currentIndex();
+  const int keep = st.loggedIn ? st.patient : patientCombo_->currentIndex();
   QSignalBlocker block(patientCombo_);
   patientCombo_->clear();
   for (int i = 0; i < h.patients.size(); ++i)
@@ -132,6 +132,12 @@ void ManagePage::fillTable() {
   for (int i = 0; i < h.bookings.size(); ++i)
     if (h.bookings[i].patient == patient) rows.append(i);
 
+  const auto* last = table_->item(table_->currentRow(), 0);
+  const int want = state().jumpBooking >= 0 ? state().jumpBooking :
+                   (last ? last->data(Qt::UserRole).toInt() : -1);
+  state().jumpBooking = -1;
+  QSignalBlocker block(table_);
+  table_->clearSelection();
   table_->setRowCount(rows.size());
   int booked = 0;
   for (int r = 0; r < rows.size(); ++r) {
@@ -154,7 +160,7 @@ void ManagePage::fillTable() {
         deptName(h, h.doctors[b.doctor].dept) + QStringLiteral(" · ") +
             QString::fromUtf8(h.doctors[b.doctor].name),
         timeText(b.day, b.slot),
-        roomName(h, h.doctors[b.doctor].room),
+        roomLabel(h, h.doctors[b.doctor].room),
         status,
         left >= 0 ? QString::number(left) : QStringLiteral("—"),
         // 评价列：已完成才显示评分，没评过显示「待评价」
@@ -177,25 +183,17 @@ void ManagePage::fillTable() {
   if (rows.isEmpty()) {
     summary_->setText(QStringLiteral("%1 目前没有预约记录。")
                           .arg(patientName(h, patient)));
-    // 全院的预约里还有别的患者，提示一下，免得用户以为预约丢了
-    int others = 0;
-    int firstOther = -1;
-    for (int i = 0; i < h.bookings.size(); ++i) {
-      if (h.bookings[i].patient == patient || h.bookings[i].status != BOOKED) continue;
-      ++others;
-      if (firstOther < 0) firstOther = h.bookings[i].patient;
-    }
-    if (others > 0)
-      summary_->setText(summary_->text() +
-                        QStringLiteral("（全院的预约里还有 %1 条「已预约」，例如 %2）")
-                            .arg(others)
-                            .arg(patientName(h, firstOther)));
   } else {
     summary_->setText(QStringLiteral("共 %1 条记录，其中「已预约」%2 条").arg(rows.size()).arg(booked));
   }
+  const int target = rows.indexOf(want);
+  table_->setCurrentCell(target, 0);
+  if (target >= 0) table_->selectRow(target);
   cancelBtn_->setEnabled(false);
+  rateBtn_->setEnabled(false);
   pendingPatient_ = -1;
   pendingTicket_.clear();
+  if (target >= 0) onTableSelectionChanged();
 }
 
 void ManagePage::onTableSelectionChanged() {
@@ -267,53 +265,13 @@ bool ManagePage::cancelBooking(int patient, const QString& ticket) {
   Hospital& h = db();
   const QByteArray ticketUtf8 = ticket.toUtf8();
 
-  // 「找到记录 + 退回号源 + 改状态」必须连着做完，中间不能让另一端插进来，
-  // 否则号源会被重复退回（两个进程都看到同一条「已预约」记录）。
-  // 提示信息不在锁里发 —— notifier 会更新状态栏与日志控件，没必要占着锁。
-  enum Outcome { kOk, kNotBooked, kNotFound } outcome = kNotFound;
-  int leftAfter = 0;
-  {
-    shared::Lock lock;  // 跨进程互斥（单进程模式下是空操作）
-    for (int i = 0; i < h.bookings.size(); ++i) {
-      Booking& b = h.bookings[i];
-      if (b.patient != patient) continue;
-      if (std::strcmp(b.ticket, ticketUtf8.constData()) != 0) continue;
-
-      if (b.status != BOOKED) {
-        outcome = kNotBooked;
-        break;
-      }
-      // 退回号源并递增版本号，让此前看到的余号信息立刻失效
-      if (h.hasSchedule(b.doctor, b.day, b.slot)) {
-        ScheduleSlot& s = h.slot(b.doctor, b.day, b.slot);
-        if (s.booked > 0) {
-          --s.booked;
-          s.version = ++h.versionClock;
-        }
-      }
-      b.status = CANCELLED;
-      leftAfter = h.remaining(b.doctor, b.day, b.slot);
-      shared::logOp(shared::OP_CANCEL, patient, b.doctor, 0);
-      shared::bump();
-      outcome = kOk;
-      break;
-    }
+  const auto r = BookingOps::cancel(h, patient, ticketUtf8.constData());
+  if (r.result == BookingOps::OK) {
+    notifier().ok(QStringLiteral("预约 %1 已取消，该时段剩余 %2 个号").arg(ticket).arg(r.left));
+    return true;
   }
-
-  switch (outcome) {
-    case kOk:
-      notifier().ok(QStringLiteral("预约 %1 已取消，号源已退回（该时段剩余 %2 个）")
-                        .arg(ticket)
-                        .arg(leftAfter));
-      return true;
-    case kNotBooked:
-      notifier().warn(QStringLiteral("预约 %1 不是「已预约」状态，无法取消").arg(ticket));
-      return false;
-    default:
-      notifier().error(QStringLiteral("没有找到凭证号 %1（患者 %2 名下）")
-                           .arg(ticket, patientName(h, patient)));
-      return false;
-  }
+  notifier().warn(QString::fromUtf8(BookingOps::errorText(r.result)));
+  return false;
 }
 
 // 扩展要求第 3 条：对已完成的就诊评价医生。

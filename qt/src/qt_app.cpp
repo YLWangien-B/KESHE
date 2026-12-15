@@ -7,7 +7,10 @@
  * ========================================================================== */
 #include "qt_app.h"
 
+#include <QDialog>
 #include <QAction>
+#include <QSizePolicy>
+#include "service_extra.h"
 #include <QActionGroup>
 #include <QApplication>
 #include <QDateTime>
@@ -65,7 +68,7 @@ const char* kBottomBarStyle =
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   setWindowTitle(QStringLiteral("医院门诊预约与智能导诊系统 —— ") +
                  QString::fromUtf8(roleName()));
-  resize(isPatient() ? 1100 : 1280, 860);
+  resize(isPatient() ? 1080 : 1220, 740);
 
   stack_ = new QStackedWidget(this);
 
@@ -87,19 +90,20 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
   // ---- 定时轮询共享区的写计数：另一端改了数据就刷新当前页 ----
   lastGeneration_ = shared::generation();
+  updateNotices();
   pollTimer_ = new QTimer(this);
   connect(pollTimer_, &QTimer::timeout, this, [this]() {
     shared::beat();  // 顺便报心跳，让另一端知道本进程还活着
 
     const uint32_t g = shared::generation();
-    if (g == lastGeneration_) return;
+    updateStatusSummary();
+    if (g == lastGeneration_ || QApplication::activeModalWidget()) return;
     lastGeneration_ = g;
     const int page = currentPage();
     if (page >= 0 && pages_.size() > page && pages_[page] != nullptr) {
       pages_[page]->refreshPage();
     }
-    updateStatusSummary();
-    notifier().info(QStringLiteral("检测到另一端修改了数据，已刷新当前页"));
+    updateNotices();
   });
   pollTimer_->start(700);
 }
@@ -245,11 +249,12 @@ void MainWindow::buildMenus() {
   // ---- 文件 ----
   QMenu* fileMenu = menuBar()->addMenu(QStringLiteral("文件(&F)"));
 
-  QAction* reload = fileMenu->addAction(QStringLiteral("重新装载数据(&R)"));
-  reload->setShortcut(QKeySequence(QStringLiteral("Ctrl+R")));
-  connect(reload, &QAction::triggered, this, &MainWindow::onReloadData);
-
-  fileMenu->addSeparator();
+  if (isAdmin()) {
+    QAction* reload = fileMenu->addAction(QStringLiteral("重新装载数据(&R)"));
+    reload->setShortcut(QKeySequence(QStringLiteral("Ctrl+R")));
+    connect(reload, &QAction::triggered, this, &MainWindow::onReloadData);
+    fileMenu->addSeparator();
+  }
   QAction* quit = fileMenu->addAction(QStringLiteral("退出(&Q)"));
   quit->setShortcut(QKeySequence::Quit);
   connect(quit, &QAction::triggered, this, &QWidget::close);
@@ -288,8 +293,20 @@ void MainWindow::buildToolBar() {
   bar->setMovable(false);
   bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
 
-  QAction* reload = bar->addAction(QStringLiteral("重新装载数据"));
-  connect(reload, &QAction::triggered, this, &MainWindow::onReloadData);
+  auto* brand = new QLabel(isPatient() ? QStringLiteral("  门诊服务    /    %1").arg(patientName(db(), state().patient))
+                                       : QStringLiteral("  门诊管理    /    医院工作台"), bar);
+  brand->setTextFormat(Qt::PlainText);
+  brand->setStyleSheet(QStringLiteral("font-weight:600; font-size:15px; color:#d9ecfa;"));
+  bar->addWidget(brand);
+  auto* spacer = new QWidget(bar);
+  spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+  bar->addWidget(spacer);
+  if (isPatient()) {
+    noticeBtn_ = new QPushButton(QStringLiteral("预约提醒"), bar);
+    noticeBtn_->setObjectName(QStringLiteral("noticeButton"));
+    bar->addWidget(noticeBtn_);
+    connect(noticeBtn_, &QPushButton::clicked, this, &MainWindow::showNotices);
+  }
 
   QAction* refresh = bar->addAction(QStringLiteral("刷新当前页"));
   refresh->setShortcut(QKeySequence(QStringLiteral("F5")));
@@ -329,6 +346,14 @@ void MainWindow::buildPatientNav() {
   auto* v = new QVBoxLayout(central);
   v->setContentsMargins(0, 0, 0, 0);
   v->setSpacing(0);
+  noticeBanner_ = new QPushButton(central);
+  noticeBanner_->setCursor(Qt::PointingHandCursor);
+  noticeBanner_->setStyleSheet(QStringLiteral(
+      "QPushButton{background:#46361e;color:#ffe1a0;border:none;text-align:left;"
+      "padding:10px 20px;border-radius:0;font-weight:600;} QPushButton:hover{background:#584425;}"));
+  noticeBanner_->hide();
+  connect(noticeBanner_, &QPushButton::clicked, this, &MainWindow::showNotices);
+  v->addWidget(noticeBanner_);
   v->addWidget(stack_, 1);
   v->addWidget(bottomBar_, 0);
   setCentralWidget(central);
@@ -389,8 +414,11 @@ void MainWindow::buildLogDock() {
 void MainWindow::buildStatusBar() {
   statusData_ = new QLabel(this);
   statusPage_ = new QLabel(this);
+  statusPage_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+  statusPage_->setTextFormat(Qt::PlainText);
+  statusData_->setTextFormat(Qt::PlainText);
   statusBar()->addWidget(statusData_);
-  statusBar()->addPermanentWidget(statusPage_);
+  statusBar()->addPermanentWidget(statusPage_, 1);
 }
 
 // =============================================================================
@@ -410,8 +438,9 @@ void MainWindow::onReloadData() {
       QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
   if (ret != QMessageBox::Yes) return;
 
-  Hospital& h = db();
-  if (!Loader::loadAll(h, state().dataDir)) {
+  // 先在单独的实例里校验，装载失败不能清掉正在使用的预约。
+  static Hospital staged;
+  if (!Loader::loadAll(staged, state().dataDir) || Loader::errorCount() || Loader::overflowCount()) {
     QMessageBox::critical(this, QStringLiteral("装载失败"),
                           QStringLiteral("数据装载失败，请检查数据目录：%1")
                               .arg(QString::fromUtf8(state().dataDir)));
@@ -419,6 +448,11 @@ void MainWindow::onReloadData() {
     return;
   }
 
+  {
+    shared::Lock lock;
+    db() = staged;
+    shared::bump();
+  }
   updateStatusSummary();
   notifier().ok(QStringLiteral("数据已重新装载（未通过校验 %1 行，容量溢出 %2 处）")
                     .arg(Loader::errorCount())
@@ -448,6 +482,7 @@ void MainWindow::onNotice(int kind, const QString& msg) {
     log_->verticalScrollBar()->setValue(log_->verticalScrollBar()->maximum());
   }
   if (statusPage_) {
+    statusPage_->setToolTip(msg);
     statusPage_->setText(QStringLiteral("当前：") +
                          QString::fromUtf8(pageTitle(currentPage())) + QStringLiteral("    ") +
                          msg);
@@ -491,18 +526,149 @@ void MainWindow::updateStatusSummary() {
     } else {
       mode = QStringLiteral("[单进程] ");
     }
-    if (state().loggedIn && state().patient >= 0 && state().patient < db().patients.size()) {
-      mode = QStringLiteral("[%1] ").arg(patientLabel(db(), state().patient)) + mode;
-    }
-    statusData_->setText(
-        mode + QStringLiteral("科室 %1 · 症状 %2（关联 %3） · 医生 %4 · 患者 %5 · 房间 %6")
-                   .arg(h.depts.size())
-                   .arg(h.symptomGraph.symptomCount())
-                   .arg(h.symptomGraph.edgeCount())
-                   .arg(h.doctors.size())
-                   .arg(h.patients.size())
-                   .arg(h.rooms.size()));
+    statusData_->setText(isPatient() ? mode : mode + QStringLiteral("科室 %1 · 医生 %2 · 患者 %3    ")
+        .arg(h.depts.size()).arg(h.doctors.size()).arg(h.patients.size()));
   }
+}
+
+namespace {
+QString changeTitle(const BookingNotice& n) {
+  if (n.newIndex < 0) return QStringLiteral("停诊取消");
+  return n.oldIndex == n.newIndex ? QStringLiteral("医生换班") : QStringLiteral("停诊改约");
+}
+
+QString visitText(const Hospital& h, int index, int doctor) {
+  const Booking& b = h.bookings[index];
+  const Doctor& d = h.doctors[doctor];
+  return QStringLiteral("%1    %2    %3 · %4    %5")
+      .arg(QString::fromUtf8(b.ticket), timeText(b.day, b.slot), deptName(h, d.dept),
+           doctorName(h, doctor), roomLabel(h, d.room));
+}
+}  // namespace
+
+void MainWindow::updateNotices() {
+  if (!noticeBtn_ || !state().loggedIn) return;
+  const int patient = state().patient;
+  int unread = 0;
+  QString latest;
+  {
+    shared::Lock lock;
+    const Hospital& h = db();
+    const VisitState& v = h.visits;
+    for (int i = v.notices.size() - 1; i >= 0; --i) {
+      const BookingNotice& n = v.notices.at(i);
+      if (n.seq <= v.readThrough[patient]) break;
+      if (h.bookings[n.oldIndex].patient != patient) continue;
+      if (++unread == 1) {
+        latest = changeTitle(n) + QStringLiteral("    ");
+        if (n.newIndex < 0)
+          latest += QStringLiteral("%1 未能自动改约，请重新预约").arg(QString::fromUtf8(h.bookings[n.oldIndex].ticket));
+        else
+          latest += visitText(h, n.newIndex, n.toDoctor);
+      }
+    }
+  }
+  noticeBtn_->setText(unread ? QStringLiteral("预约提醒  (%1)").arg(unread) : QStringLiteral("预约提醒"));
+  noticeBanner_->setText(QStringLiteral("%1 条未读    /    %2      查看详情  →").arg(unread).arg(latest));
+  noticeBanner_->setVisible(unread > 0);
+}
+
+void MainWindow::showNotices() {
+  const int patient = state().patient;
+  struct Item {
+    QString title, detail;
+    int target, dept;
+    bool unread;
+  };
+  QVector<Item> items;
+  unsigned through = 0;
+  {
+    // 在锁内复制本人的通知快照，绝不拿着锁等用户关窗口。
+    shared::Lock lock;
+    const Hospital& h = db();
+    const VisitState& v = h.visits;
+    for (int i = v.notices.size() - 1; i >= 0; --i) {
+      const BookingNotice& n = v.notices.at(i);
+      const Booking& old = h.bookings[n.oldIndex];
+      if (old.patient != patient) continue;
+      if (items.isEmpty()) through = n.seq;
+      const bool unread = n.seq > v.readThrough[patient];
+      QString title = QStringLiteral("%1    %2    %3    %4")
+          .arg(unread ? QStringLiteral("未读") : QStringLiteral("已读"), changeTitle(n),
+               QString::fromUtf8(old.ticket), timeText(old.day, old.slot));
+      QString detail = QStringLiteral("原预约    ") + visitText(h, n.oldIndex, n.fromDoctor);
+      if (n.newIndex < 0) {
+        detail += QStringLiteral("\n\n原凭证已取消，未能自动改约。请在原科室重新选择时段。");
+      } else {
+        detail += QStringLiteral("\n\n变更后    ") + visitText(h, n.newIndex, n.toDoctor);
+        detail += n.newIndex == n.oldIndex ? QStringLiteral("\n\n就诊时间和凭证号不变，请留意接诊医生和诊室。")
+                                           : QStringLiteral("\n\n原凭证已失效，请使用新凭证。");
+        if (n.wasWaiting) detail += QStringLiteral(" 原签到已撤销，到院后请重新签到。");
+        const Booking& next = h.bookings[n.newIndex];
+        if (next.status != BOOKED || next.doctor != n.toDoctor)
+          detail += QStringLiteral("\n该记录后来又有变化，当前状态请查看「我的预约」。");
+      }
+      items.append({title, detail, n.newIndex, h.doctors[n.fromDoctor].dept, unread});
+    }
+  }
+  QDialog dialog(this);
+  dialog.setWindowTitle(QStringLiteral("预约提醒"));
+  dialog.resize(710, 450);
+  auto* layout = new QVBoxLayout(&dialog);
+  layout->setContentsMargins(20, 18, 20, 18);
+  layout->setSpacing(14);
+  layout->addWidget(makePageTitle(QStringLiteral("预约提醒")));
+  auto* list = new QListWidget(&dialog);
+  list->setStyleSheet(QStringLiteral("QListWidget::item{padding:10px;}"));
+  for (const auto& item : items) {
+    auto* line = new QListWidgetItem(item.title, list);
+    if (item.unread) line->setForeground(QColor("#ffcf80"));
+  }
+  layout->addWidget(list, 1);
+  list->setVisible(!items.isEmpty());
+  auto* detail = new QLabel(QStringLiteral("暂无变更。医生停诊或换班时，相关的预约提醒会显示在这里。"), &dialog);
+  detail->setTextFormat(Qt::PlainText);
+  detail->setWordWrap(true);
+  detail->setMinimumHeight(120);
+  layout->addWidget(detail);
+  auto* actions = new QHBoxLayout;
+  auto* seen = new QPushButton(QStringLiteral("全部标为已读"), &dialog);
+  seen->setEnabled(!items.isEmpty() && items.first().unread);
+  auto* open = new QPushButton(&dialog);
+  open->setObjectName(QStringLiteral("primary"));
+  open->setVisible(!items.isEmpty());
+  auto* closeBtn = new QPushButton(QStringLiteral("关闭"), &dialog);
+  actions->addWidget(seen);
+  actions->addStretch();
+  actions->addWidget(closeBtn);
+  actions->addWidget(open);
+  layout->addLayout(actions);
+  connect(list, &QListWidget::currentRowChanged, &dialog, [&](int row) {
+    if (row < 0 || row >= items.size()) return;
+    detail->setText(items[row].detail);
+    open->setText(items[row].target < 0 ? QStringLiteral("重新预约") : QStringLiteral("查看我的预约"));
+  });
+  connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
+  connect(seen, &QPushButton::clicked, &dialog, [&]() {
+    BookingOps::acknowledge(db(), patient, through);
+    dialog.accept();
+  });
+  connect(open, &QPushButton::clicked, &dialog, [&]() {
+    const int row = list->currentRow();
+    if (row < 0) return;
+    const Item& selected = items[row];
+    dialog.accept();
+    if (selected.target < 0) {
+      state().jumpDept = selected.dept;
+      switchPage(PAGE_BOOK);
+    } else {
+      state().jumpBooking = selected.target;
+      switchPage(PAGE_MANAGE);
+    }
+  });
+  if (!items.isEmpty()) list->setCurrentRow(0);
+  dialog.exec();
+  updateNotices();
 }
 
 }  // namespace qt

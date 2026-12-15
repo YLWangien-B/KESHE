@@ -147,7 +147,7 @@ QueuePage::QueuePage(QWidget* parent) : PageBase(parent) {
   layout->addWidget(statusBox);
 
   connect(inBtn_, &QPushButton::clicked, this, &QueuePage::onCheckIn);
-  connect(myTable_, &QTableWidget::cellClicked, this, &QueuePage::onMyBookingClicked);
+  connect(myTable_, &QTableWidget::currentCellChanged, this, &QueuePage::onMyBookingClicked);
 }
 
 // =============================================================================
@@ -266,14 +266,18 @@ void QueuePage::fillMyBookings() {
     rows.append(i);
   }
 
-  const int keepRow = myTable_->currentRow();
+  const auto* old = myTable_->item(myTable_->currentRow(), 0);
+  const int keep = state().jumpBooking >= 0 ? state().jumpBooking :
+                   (old ? old->data(Qt::UserRole).toInt() : -1);
+  state().jumpBooking = -1;
+  const QSignalBlocker block(myTable_);
   myTable_->setRowCount(rows.size());
   for (int r = 0; r < rows.size(); ++r) {
     const Booking& b = h.bookings[rows[r]];
 
     QString queueText;
     QColor queueColor(0x8A, 0x91, 0x99);
-    const Waiting* w = findWaiting(h, patient, b.doctor);
+    const Waiting* w = h.visits.checkedIn[rows[r]] ? findWaiting(h, patient, b.doctor) : nullptr;
     if (b.status == FINISHED) {
       queueText = QStringLiteral("已完成");
       queueColor = QColor(0x6E, 0xC8, 0x7E);
@@ -303,11 +307,19 @@ void QueuePage::fillMyBookings() {
       auto* item = new QTableWidgetItem(cells[c]);
       if (c == 2 || c == 4) item->setTextAlignment(Qt::AlignCenter);
       if (c == 4) item->setForeground(queueColor);
+      item->setData(Qt::UserRole, rows[r]);
+      item->setData(Qt::UserRole + 1, b.doctor);
       myTable_->setItem(r, c, item);
     }
   }
   myTable_->resizeRowsToContents();
-  if (keepRow >= 0 && keepRow < myTable_->rowCount()) myTable_->selectRow(keepRow);
+  int target = rows.indexOf(keep);
+  if (target < 0) {
+    for (int r = 0; r < rows.size(); ++r) {
+      if (h.bookings[rows[r]].status == BOOKED) { target = r; break; }
+    }
+  }
+  myTable_->setCurrentCell(target, 0);
 }
 
 // 下方「我的候诊状态」卡片
@@ -322,20 +334,15 @@ void QueuePage::updateMyQueueStatus() {
     return;
   }
 
-  // 表格里的行号和预约记录不是一回事，重新找一遍（和 fillMyBookings 同序）
-  QVector<int> rows;
-  for (int i = 0; i < h.bookings.size(); ++i) {
-    const Booking& b = h.bookings[i];
-    if (b.patient != patient) continue;
-    if (b.status != BOOKED && b.status != FINISHED) continue;
-    rows.append(i);
-  }
-  if (row >= rows.size()) {
+  const auto* item = myTable_->item(row, 0);
+  if (!item) return;
+  const int index = item->data(Qt::UserRole).toInt();
+  if (index < 0 || index >= h.bookings.size()) { inBtn_->setEnabled(false); return; }
+  const Booking& b = h.bookings[index];
+  if (b.patient != patient || (b.status != BOOKED && b.status != FINISHED)) {
     inBtn_->setEnabled(false);
     return;
   }
-
-  const Booking& b = h.bookings[rows[row]];
   const Doctor& d = h.doctors[b.doctor];
 
   if (b.status == FINISHED) {
@@ -348,6 +355,11 @@ void QueuePage::updateMyQueueStatus() {
   }
 
   const Waiting* w = findWaiting(h, patient, b.doctor);
+  if (w && !h.visits.checkedIn[index]) {
+    queueStatus_->setText(QStringLiteral("您已用另一张凭证在该医生处签到，请先完成该次就诊。"));
+    inBtn_->setEnabled(false);
+    return;
+  }
   if (w == nullptr) {
     queueStatus_->setText(
         QStringLiteral("<b>还没签到。</b><br>%1 %2 · %3 %4<br>"
@@ -397,6 +409,7 @@ void QueuePage::onCheckIn() {
 
   int patient = -1;
   int doctor = -1;
+  int booking = -1;
 
   if (isAdmin()) {
     // 管理端：先确定医生，再从「该医生名下已预约、且还没签到」的患者里选一个
@@ -412,8 +425,7 @@ void QueuePage::onCheckIn() {
       const Booking& b = h.bookings[i];
       if (b.doctor != doctor || b.status != BOOKED) continue;
       if (Queue::isWaiting(h, b.patient, doctor)) continue;  // 已经在队里了
-      if (cand.contains(b.patient)) continue;
-      cand.append(b.patient);
+      cand.append(i);
       items << QStringLiteral("%1 · %2 %3")
                    .arg(QString::fromUtf8(b.ticket), patientName(h, b.patient),
                         QStringLiteral("%1%2").arg(dayText(b.day), slotText(b.slot)));
@@ -432,28 +444,27 @@ void QueuePage::onCheckIn() {
     if (!ok) return;
     const int pos = items.indexOf(chosen);
     if (pos < 0) return;
-    patient = cand[pos];
+    booking = cand[pos];
+    patient = h.bookings[booking].patient;
   } else {
     // 患者端：用当前选中的那条预约的医生
     patient = state().patient;
-    const int row = myTable_->currentRow();
-    QVector<int> rows;
-    for (int i = 0; i < h.bookings.size(); ++i) {
-      const Booking& b = h.bookings[i];
-      if (b.patient != patient) continue;
-      if (b.status != BOOKED && b.status != FINISHED) continue;
-      rows.append(i);
-    }
-    if (row < 0 || row >= rows.size()) {
-      notifier().warn(QStringLiteral("请先在上面选中一条预约"));
+    const auto* item = myTable_->item(myTable_->currentRow(), 0);
+    if (!item) {
+      notifier().warn(QStringLiteral("请先选择一条预约"));
       return;
     }
-    doctor = h.bookings[rows[row]].doctor;
+    booking = item->data(Qt::UserRole).toInt();
+    doctor = item->data(Qt::UserRole + 1).toInt();
   }
 
-  if (doctor < 0 || patient < 0) return;
-
-  const QueueResult r = Queue::checkIn(db(), patient, doctor);
+  if (doctor < 0 || patient < 0 || booking < 0) return;
+  const QueueResult r = Queue::checkIn(h, patient, doctor, booking);
+  if (r == QUEUE_BAD_TICKET) {
+    notifier().warn(QStringLiteral("该预约已变更，请确认最新凭证后重新签到"));
+    refreshPage();
+    return;
+  }
   switch (r) {
     case QUEUE_OK:
       notifier().ok(QStringLiteral("签到成功：%1 → %2，排队号 %3（前面 %4 人）")

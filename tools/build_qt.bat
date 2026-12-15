@@ -89,7 +89,9 @@ if not exist "%BUILDDIR%\CMakeCache.txt" (
 )
 
 rem ---- build ----
-cmake --build "%BUILDDIR%" --parallel
+set "EXTRA="
+if /I "%~1"=="rebuild" set "EXTRA=--clean-first"
+cmake --build "%BUILDDIR%" --parallel %EXTRA%
 if errorlevel 1 exit /b 1
 
 echo.
