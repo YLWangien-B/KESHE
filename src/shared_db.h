@@ -20,8 +20,7 @@
  *      · 全部实体是定长记录，只存数据不存指针      -> 可以整体搬移
  *      · 实体之间用下标互相引用，不用指针           -> 跨进程后下标依然有效
  *      · 容量在编译期确定，运行期不申请内存         -> 布局固定，两端一致
- *  实测：sizeof(Hospital) = 370444，trivially copyable = 1，
- *        standard_layout = 1，整库 memcpy 后逐字节相同。
+ *  两端实际使用的 sizeof(Hospital) 在「数据总览」中显示。
  *
  *  这个模型不是凭空想的：PostgreSQL 的 shared_buffers、Oracle 的 SGA
  *  就是「多进程共享一块内存 + Latch 协调」，本文件是它的缩小版，
@@ -31,9 +30,9 @@
  *  ───────────────────────────────────────────────────────────────────────────
  *  两种运行模式
  *
- *      单进程模式（默认）  不调用 open()，hospital() 返回进程内的静态实例。
+ *      单进程模式（控制台默认）  不调用 open()，hospital() 返回进程内的静态实例。
  *                          行为与拆分之前完全一致，回归测试仍然有效。
- *      共享模式            main 里调用 open(dir) 之后，hospital() 返回共享区。
+ *      共享模式（Qt 默认） main 里调用 open(dir) 之后，hospital() 返回共享区。
  *
  *  共享区的文件是 data\state.bin。删掉它，下次启动会重新从文本数据装载。
  * ========================================================================== */
@@ -79,6 +78,7 @@ enum OpKind {
   OP_RESCHEDULE = 12,   // 停诊后自动改约
   OP_ADD_PATIENT = 13,  // 登记新患者
   OP_ADD_DOCTOR = 14,   // 登记新医生
+  OP_RELOAD = 18,       // 重载文本，之前的下标不再对应当前人员表
   OP_QUOTA = 17,        // 新增排班或调整号源
   OP_MOVE = 16,         // 患者主动改约
   OP_SHIFT = 15,        // 换班（号源带预约转移）
@@ -162,7 +162,7 @@ const char* opName(int op);
 
 // ---- 心跳 ----
 // 登记/刷新自己（role 见 PeerRole）。程序退出时调用 leave() 清掉自己的槽。
-void join(uint32_t role);
+bool join(uint32_t role);
 void beat();
 void leave();
 

@@ -78,6 +78,7 @@ void resetBlock(Block* b) {
 bool open(const char* dataDir) {
   if (g_block) return true;  // 已经打开了
 
+  if (!dataDir || !*dataDir || std::strlen(dataDir) + sizeof("/state.bin") > MAX_PATH) return false;
   // ---- 命名互斥体：先建出来，后面的初始化要串行化 ----
   g_mutex = CreateMutexW(nullptr, FALSE, kMutexName);
   if (g_mutex == nullptr) {
@@ -90,6 +91,8 @@ bool open(const char* dataDir) {
     const DWORD wait = WaitForSingleObject(g_mutex, 10000);
     if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
       std::printf("[共享] 等待初始化锁超时\n");
+      CloseHandle(g_mutex);
+      g_mutex = nullptr;
       return false;
     }
   }
@@ -106,6 +109,8 @@ bool open(const char* dataDir) {
   if (g_file == INVALID_HANDLE_VALUE) {
     std::printf("[共享] 打不开共享数据文件：%s（错误码 %lu）\n", path, GetLastError());
     ReleaseMutex(g_mutex);
+    CloseHandle(g_mutex);
+    g_mutex = nullptr;
     return false;
   }
 
@@ -152,10 +157,7 @@ bool open(const char* dataDir) {
                              static_cast<DWORD>(want.QuadPart & 0xFFFFFFFFu), nullptr);
   if (g_map == nullptr) {
     std::printf("[共享] 创建文件映射失败（错误码 %lu）\n", GetLastError());
-    CloseHandle(g_file);
-    g_file = INVALID_HANDLE_VALUE;
-    ReleaseMutex(g_mutex);
-    return false;
+    return abandon();
   }
 
   void* view = MapViewOfFile(g_map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Block));
@@ -163,10 +165,7 @@ bool open(const char* dataDir) {
     std::printf("[共享] 映射视图失败（错误码 %lu）\n", GetLastError());
     CloseHandle(g_map);
     g_map = nullptr;
-    CloseHandle(g_file);
-    g_file = INVALID_HANDLE_VALUE;
-    ReleaseMutex(g_mutex);
-    return false;
+    return abandon();
   }
 
   g_block = static_cast<Block*>(view);
@@ -198,7 +197,7 @@ bool open(const char* dataDir) {
   } else {
     std::printf("[共享] 首次初始化共享数据区：%s\n", path);
     resetBlock(g_block);
-    if (!Loader::loadAll(g_block->hospital, dataDir)) {
+    if (!Loader::loadAll(g_block->hospital, dataDir) || Loader::errorCount() || Loader::overflowCount()) {
       std::printf("[共享] 装载数据失败，放弃共享模式\n");
       UnmapViewOfFile(g_block);
       g_block = nullptr;
@@ -219,6 +218,7 @@ bool open(const char* dataDir) {
 }
 
 void close() {
+  leave();
   if (g_block) {
     UnmapViewOfFile(g_block);
     g_block = nullptr;
@@ -275,49 +275,50 @@ void logOp(int op, int patient, int doctor, int result) {
 // =============================================================================
 //  心跳
 // =============================================================================
-void join(uint32_t role) {
-  if (!g_block) return;
+// 登录、等待控制台输入及系统睡眠期间可能没有心跳，不能抢走仍在运行的进程的槽。
+static bool running(const PeerSlot& p) {
+  if (!p.pid) return false;
+  HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, p.pid);
+  if (!proc) return GetLastError() != ERROR_INVALID_PARAMETER;
+  const bool alive = WaitForSingleObject(proc, 0) != WAIT_OBJECT_0;
+  CloseHandle(proc);
+  return alive;
+}
+
+bool join(uint32_t role) {
+  if (!g_block) return false;
   shared::Lock lock;
-  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
-  // 先看有没有自己（同一进程重复 join）或者在超时后留下的旧槽
+  const auto pid = GetCurrentProcessId();
+  int freeSlot = -1;
   for (int i = 0; i < kMaxPeers; ++i) {
-    PeerSlot& p = g_block->peers[i];
-    if (p.pid == 0) {  // 空位
-      p.pid = static_cast<uint32_t>(GetCurrentProcessId());
-      p.role = role;
-      p.lastSeen = now;
-      g_myPeer = i;
-      return;
-    }
-    if (p.pid == static_cast<uint32_t>(GetCurrentProcessId())) {  // 自己
-      p.role = role;
-      p.lastSeen = now;
-      g_myPeer = i;
-      return;
-    }
-    // 僵尸槽：心跳早已超时，直接顶掉
-    if (now > p.lastSeen + kPeerTimeoutSec) {
-      p.pid = static_cast<uint32_t>(GetCurrentProcessId());
-      p.role = role;
-      p.lastSeen = now;
-      g_myPeer = i;
-      return;
-    }
+    const PeerSlot& p = g_block->peers[i];
+    if (p.pid == pid) { freeSlot = i; break; }
+    if (freeSlot < 0 && !running(p)) freeSlot = i;
   }
+  if (freeSlot < 0) {
+    std::printf("[共享] 同一数据目录最多同时打开 %d 个进程。\n", kMaxPeers);
+    return false;
+  }
+  g_myPeer = freeSlot;
+  PeerSlot& p = g_block->peers[freeSlot];
+  p.pid = pid;
+  p.role = role;
+  p.lastSeen = static_cast<uint32_t>(std::time(nullptr));
+  return true;
 }
 
 void beat() {
   if (!g_block || g_myPeer < 0) return;
   shared::Lock lock;
-  g_block->peers[g_myPeer].lastSeen = static_cast<uint32_t>(std::time(nullptr));
+  auto& p = g_block->peers[g_myPeer];
+  if (p.pid == GetCurrentProcessId()) p.lastSeen = static_cast<uint32_t>(std::time(nullptr));
 }
 
 void leave() {
   if (!g_block || g_myPeer < 0) return;
   shared::Lock lock;
-  g_block->peers[g_myPeer].pid = 0;
-  g_block->peers[g_myPeer].role = ROLE_NONE;
-  g_block->peers[g_myPeer].lastSeen = 0;
+  auto& p = g_block->peers[g_myPeer];
+  if (p.pid == GetCurrentProcessId()) p = {};
   g_myPeer = -1;
 }
 
@@ -332,25 +333,25 @@ const char* roleText(uint32_t role) {
 
 int alivePeers() {
   if (!g_block) return 0;
-  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  shared::Lock lock;
   int n = 0;
   for (int i = 0; i < kMaxPeers; ++i) {
     const PeerSlot& p = g_block->peers[i];
     if (p.pid == 0) continue;
     if (i == g_myPeer) continue;                 // 不数自己
-    if (now <= p.lastSeen + kPeerTimeoutSec) ++n;
+    if (running(p)) ++n;
   }
   return n;
 }
 
 bool peerInfo(int index, uint32_t* pid, uint32_t* role) {
   if (!g_block) return false;
-  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  shared::Lock lock;
   int seen = 0;
   for (int i = 0; i < kMaxPeers; ++i) {
     const PeerSlot& p = g_block->peers[i];
     if (p.pid == 0 || i == g_myPeer) continue;
-    if (now > p.lastSeen + kPeerTimeoutSec) continue;
+    if (!running(p)) continue;
     if (seen == index) {
       if (pid) *pid = p.pid;
       if (role) *role = p.role;
@@ -363,11 +364,11 @@ bool peerInfo(int index, uint32_t* pid, uint32_t* role) {
 
 bool hasStalePeer() {
   if (!g_block) return false;
-  const uint32_t now = static_cast<uint32_t>(std::time(nullptr));
+  shared::Lock lock;
   for (int i = 0; i < kMaxPeers; ++i) {
     const PeerSlot& p = g_block->peers[i];
     if (p.pid == 0 || i == g_myPeer) continue;
-    if (now > p.lastSeen + kPeerTimeoutSec) return true;  // 槽还占着但不刷新了
+    if (!running(p)) return true;
   }
   return false;
 }
@@ -383,6 +384,7 @@ int opFillCount() {
 
 const char* opName(int op) {
   switch (op) {
+    case OP_RELOAD: return "重载文本";
     case OP_BOOK: return "预约";
     case OP_CANCEL: return "取消预约";
     case OP_CHECKIN: return "签到排队";

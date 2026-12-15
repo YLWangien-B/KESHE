@@ -87,14 +87,12 @@ int main(int argc, char** argv) {
   if (g_shared) {
     // 共享模式：数据在共享内存里，由第一个启动的进程负责装载
     std::printf("\n正在连接共享数据区（目录 %s）...\n", g_dataDir);
-    if (shared::open(g_dataDir)) {
-      dataReady = true;
-      shared::join(shared::ROLE_CONSOLE);
-    } else {
-      // 健壮性：共享区用不了就退回单进程模式，功能照常
-      std::printf("[警告] 共享数据区连接失败，退回单进程模式。\n");
-      g_shared = false;
+    if (!shared::open(g_dataDir) || !shared::join(shared::ROLE_CONSOLE)) {
+      std::printf("[错误] 共享模式连接失败，请检查目录、存档版本和在线进程数。\n");
+      shared::close();
+      return 1;
     }
+    dataReady = true;
   }
   if (!dataReady) {
     std::printf("\n正在装载数据（目录 %s）...\n", g_dataDir);
@@ -151,5 +149,6 @@ int main(int argc, char** argv) {
       case 7: doQueue(); break;
     }
   }
+  shared::close();
   return 0;
 }

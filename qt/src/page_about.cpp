@@ -163,16 +163,18 @@ void AboutPage::fillOps() {
     if (ops[i].seq > ops[newest].seq) newest = i;
   const int count = shared::opFillCount();
   opsTable_->setRowCount(count);
+  bool beforeReload = false;
   for (int r = 0; r < count; ++r) {
     const shared::OpEntry* e = &ops[(newest - r + shared::kOpLogSize) % shared::kOpLogSize];
+    if (e->op == shared::OP_RELOAD) beforeReload = true;
     // 时间戳只到秒，用 QDateTime 转成可读字符串
     const QDateTime dt = QDateTime::fromSecsSinceEpoch(static_cast<qint64>(e->time));
     const QStringList cells = {
         QString::number(e->seq),
         dt.toString(QStringLiteral("HH:mm:ss")),
         QString::fromUtf8(shared::opName(e->op)),
-        e->patient >= 0 ? patientLabel(h, e->patient) : QStringLiteral("—"),
-        e->doctor >= 0 ? doctorLabel(h, e->doctor) : QStringLiteral("—"),
+        e->patient >= 0 ? (beforeReload ? QStringLiteral("重载前 #%1").arg(e->patient) : patientLabel(h, e->patient)) : QStringLiteral("—"),
+        e->doctor >= 0 ? (beforeReload ? QStringLiteral("重载前 #%1").arg(e->doctor) : doctorLabel(h, e->doctor)) : QStringLiteral("—"),
     };
     for (int c = 0; c < cells.size(); ++c) {
       auto* item = new QTableWidgetItem(cells[c]);

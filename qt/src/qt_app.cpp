@@ -447,9 +447,15 @@ void MainWindow::onNavGroup(int groupIndex) {
 }
 
 void MainWindow::onReloadData() {
+  if (shared::alivePeers() > 0) {
+    QMessageBox::information(this, QStringLiteral("暂不能重载"),
+        QStringLiteral("请先关闭其他使用同一目录的窗口，避免重载后登录身份或预约发生变化。"));
+    return;
+  }
+  const auto version = shared::generation();
   const auto ret = QMessageBox::question(
       this, QStringLiteral("重新装载数据"),
-      QStringLiteral("重新从数据文件装载会丢弃当前所有改动（预约、候诊队列、排班变更）。\n"
+      QStringLiteral("重新从数据文件装载会重置所有预约、提醒、评价、候诊队列和排班变更。\n"
                      "确定继续吗？"),
       QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
   if (ret != QMessageBox::Yes) return;
@@ -459,16 +465,28 @@ void MainWindow::onReloadData() {
   if (!Loader::loadAll(staged, state().dataDir) || Loader::errorCount() || Loader::overflowCount()) {
     QMessageBox::critical(this, QStringLiteral("装载失败"),
                           QStringLiteral("数据装载失败，请检查数据目录：%1")
-                              .arg(QString::fromUtf8(state().dataDir)));
+                              .arg(QString::fromLocal8Bit(state().dataDir)));
     notifier().error(QStringLiteral("数据装载失败"));
     return;
   }
 
+  bool changed = false;
   {
     shared::Lock lock;
-    db() = staged;
-    shared::bump();
+    changed = shared::alivePeers() > 0 || version != shared::generation();
+    if (!changed) {
+      db() = staged;
+      shared::logOp(shared::OP_RELOAD, -1, -1, 0);
+      shared::bump();
+    }
   }
+  if (changed) {
+    QMessageBox::warning(this, QStringLiteral("已终止重载"),
+        QStringLiteral("有新窗口连接或数据已更新，请重新核对。原记录已保留。"));
+    return;
+  }
+  state().routeValid = false;
+  state().jumpBooking = -1;
   updateStatusSummary();
   notifier().ok(QStringLiteral("数据已重新装载（未通过校验 %1 行，容量溢出 %2 处）")
                     .arg(Loader::errorCount())

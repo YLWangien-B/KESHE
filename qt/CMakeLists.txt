@@ -52,7 +52,6 @@ find_package(Qt6 REQUIRED COMPONENTS Widgets)
 #  界面层源码（两个程序共用）
 # ---------------------------------------------------------------------------
 set(APP_SOURCES
-    src/main.cpp
     src/qt_app.cpp
     src/qt_app.h
     src/qt_common.cpp
@@ -61,7 +60,6 @@ set(APP_SOURCES
     src/qt_state.h
     src/login_dialog.cpp
     src/login_dialog.h
-    src/qt_role.cpp
     src/qt_role.h
     src/qt_widgets.cpp
     src/qt_widgets.h
@@ -105,25 +103,17 @@ set(SHARED_INCLUDES
 set(SHARED_OPTIONS /utf-8 /W4 /EHsc /D_CRT_SECURE_NO_WARNINGS)
 
 # ---------------------------------------------------------------------------
-#  患者端
-# ---------------------------------------------------------------------------
-add_executable(patient ${APP_SOURCES} ${REUSE_SOURCES})
-target_include_directories(patient PRIVATE ${SHARED_INCLUDES})
-target_compile_options(patient PRIVATE ${SHARED_OPTIONS})
-# QT_NO_KEYWORDS 见文件头第 4 条
-target_compile_definitions(patient PRIVATE QT_NO_KEYWORDS)
-target_link_libraries(patient PRIVATE Qt6::Widgets)
+# 两端的唯一角色差异在 qt_role.cpp。公共页面和 moc 只编译一次。
+add_library(hospital_ui STATIC ${APP_SOURCES} ${REUSE_SOURCES})
+target_include_directories(hospital_ui PUBLIC ${SHARED_INCLUDES})
+target_compile_options(hospital_ui PUBLIC ${SHARED_OPTIONS})
+target_compile_definitions(hospital_ui PUBLIC QT_NO_KEYWORDS)
+target_link_libraries(hospital_ui PUBLIC Qt6::Widgets)
 
-# ---------------------------------------------------------------------------
-#  管理端（同一份源码，只多一个宏）
-# ---------------------------------------------------------------------------
-add_executable(admin ${APP_SOURCES} ${REUSE_SOURCES})
-target_include_directories(admin PRIVATE ${SHARED_INCLUDES})
-target_compile_options(admin PRIVATE ${SHARED_OPTIONS})
-target_compile_definitions(admin PRIVATE QT_NO_KEYWORDS APP_ROLE_ADMIN)
-target_link_libraries(admin PRIVATE Qt6::Widgets)
-
-# 产物放到工程根的 build\，与其它程序放在一起
-set_target_properties(patient admin PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../build"
-)
+foreach(role patient admin)
+    add_executable(${role} src/main.cpp src/qt_role.cpp)
+    target_link_libraries(${role} PRIVATE hospital_ui)
+    set_target_properties(${role} PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../build")
+endforeach()
+target_compile_definitions(admin PRIVATE APP_ROLE_ADMIN)

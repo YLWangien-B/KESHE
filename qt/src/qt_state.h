@@ -49,7 +49,7 @@ enum NoticeKind { NOTICE_INFO = 0, NOTICE_OK, NOTICE_WARN, NOTICE_ERROR };
 // ------------------------------ 共享状态 ------------------------------
 struct QtState {
   // 当前数据目录（支持用命令行参数换一套数据）
-  char dataDir[128] = "data";
+  char dataDir[244] = "data";
 
   // 登录状态（患者端专有）
   // 患者端必须先登录才能用：登录后 patient 就是「我是谁」，

@@ -37,33 +37,15 @@ bool hasData(const QString& dir) {
          QFile::exists(dir + QStringLiteral("/depts.txt"));
 }
 
-// 找数据目录。
-//
-// 程序会被从不同位置启动（双击 exe、命令行、从别的目录调），
-// 所以不能只认当前工作目录。依次尝试：
-//     <当前目录>/data        ← tools\run_qt.bat 会把工作目录切到工程根
-//     <exe 所在目录>/data
-//     <exe 所在目录>/../data ← exe 在 build\ 里，数据在工程根
-//     <当前目录>/<参数>      ← 允许「用另一套数据」：hospital_qt.exe mydata
-//
-// 注意返回的是**候选串本身**（通常是相对路径 "data"），不是绝对路径。
-// 原因见下面 writeDataDir 的注释：Loader 用 fopen()，而 fopen 走的是系统
-// ANSI 代码页，喂给它 UTF-8 编码的中文绝对路径会打不开文件。
+// 明确传入的目录只按原路径查找，拼错路径不能意外打开本机的正式数据。
 QString resolveDataDir(const QString& want) {
+  if (!want.isEmpty()) return QDir::cleanPath(want);
   const QString exeDir = QCoreApplication::applicationDirPath();
-  const QStringList candidates = {
-      want,
-      QStringLiteral("data"),
-      QStringLiteral("../data"),
-      exeDir + QStringLiteral("/data"),
-      exeDir + QStringLiteral("/../data"),
-      exeDir + QLatin1Char('/') + want,
-      exeDir + QStringLiteral("/../") + want,
-  };
-  for (const QString& c : candidates) {
-    if (hasData(c)) return c;
-  }
-  return want;  // 都没找到就原样返回，让 Loader 打印明确的错误
+  const QStringList candidates = {QStringLiteral("data"), exeDir + QStringLiteral("/data"),
+                                  exeDir + QStringLiteral("/../data")};
+  for (const auto& c : candidates)
+    if (hasData(c)) return QDir::cleanPath(c);
+  return QStringLiteral("data");
 }
 
 // 把数据目录写进 state().dataDir（char[] 缓冲区）。
@@ -74,9 +56,12 @@ QString resolveDataDir(const QString& want) {
 //   中文路径就会「系统找不到指定的路径」。所以这里必须转成系统代码页。
 //   （这是本项目在中文 Windows 上踩过的真实坑：命令行版一直没事，因为它传的
 //     是 ASCII 的 "data"；换成绝对路径以后才暴露。）
-void writeDataDir(const QString& dir) {
+bool writeDataDir(const QString& dir) {
   const QByteArray local = dir.toLocal8Bit();
+  if (local.size() >= static_cast<qsizetype>(sizeof(qt::state().dataDir)) ||
+      QString::fromLocal8Bit(local) != dir) return false;
   std::snprintf(qt::state().dataDir, sizeof(qt::state().dataDir), "%s", local.constData());
+  return true;
 }
 
 }  // namespace
@@ -128,57 +113,48 @@ int main(int argc, char** argv) {
   )"));
 
   // ---- 数据目录 ----
-  // 参数约定：
-  //     hospital_qt.exe                 用 data\
-  //     hospital_qt.exe mydata          用 mydata\
-  //     hospital_qt.exe --shots         逐页截图（开发/文档用）
   bool shootMode = false;
-  bool sharedMode = false;
-  QString want = QStringLiteral("data");
-  for (int i = 1; i < argc; ++i) {
-    const QString arg = QString::fromLocal8Bit(argv[i]);
-    if (arg == QStringLiteral("--shots"))
-      shootMode = true;
-    else if (arg == QStringLiteral("--shared"))
-      sharedMode = true;  // 与另一个程序共用同一份数据（见 src/shared_db.h）
-    else if (!arg.startsWith(QLatin1Char('-')))
-      want = arg;
+  bool sharedMode = true;
+  QString want;
+  const auto args = app.arguments();
+  for (int i = 1; i < args.size(); ++i) {
+    const auto& arg = args[i];
+    if (arg == QStringLiteral("--shots")) shootMode = true;
+    else if (arg == QStringLiteral("--shared")) sharedMode = true;
+    else if (arg == QStringLiteral("--single")) sharedMode = false;
+    else if (!arg.startsWith(QLatin1Char('-')) && want.isEmpty()) want = arg;
+    else {
+      std::printf("[错误] 请指定一个数据目录，可选参数 --shared / --single / --shots。\n");
+      return 1;
+    }
   }
+  if (shootMode) sharedMode = false;
   const QString resolved = resolveDataDir(want);
-  writeDataDir(resolved);
+  if (!writeDataDir(resolved) || !hasData(resolved)) {
+    std::printf("[错误] 请检查数据目录、路径长度和字符编码。\n");
+    if (!shootMode) QMessageBox::critical(nullptr, QStringLiteral("无法打开目录"),
+        QStringLiteral("请确认目录存在、路径可读且包含 depts.txt 与 symptoms.txt。\n%1")
+            .arg(QDir(resolved).absolutePath()));
+    return 1;
+  }
   const QString absForDisplay = QDir(resolved).absolutePath();
 
   std::printf("\n===== 医院门诊预约与智能导诊系统（Qt 界面）=====\n");
   std::printf("数据目录：%s\n", qt::state().dataDir);
 
   // ---- 装载数据（与另外两个界面共用同一份 Loader）----
-  bool dataReady = false;
   if (sharedMode) {
-    // 共享模式：数据在共享内存里（data\state.bin），由第一个启动的程序装载
-    std::printf("正在连接共享数据区...\n");
-    if (shared::open(qt::state().dataDir)) {
-      dataReady = true;
-      // 登记心跳：另一端能从共享区看到"谁在跑"，崩溃后也能看出来
-      shared::join(qt::isAdmin() ? shared::ROLE_ADMIN : shared::ROLE_PATIENT);
-    } else {
-      // 健壮性：共享区用不了不该让程序罢工。
-      // 退回单进程模式，功能照常，只是看不到另一个程序的改动。
-      std::printf("[警告] 共享数据区连接失败，退回单进程模式。\n");
-      sharedMode = false;
-      QMessageBox::warning(nullptr, QStringLiteral("共享模式不可用"),
-                           QStringLiteral("无法连接共享数据区，已退回单进程模式。\n\n"
-                                          "本程序仍可正常使用，但看不到另一个程序的改动。\n"
-                                          "数据目录：%1")
-                               .arg(absForDisplay));
+    if (!shared::open(qt::state().dataDir) ||
+        !shared::join(qt::isAdmin() ? shared::ROLE_ADMIN : shared::ROLE_PATIENT)) {
+      shared::close();
+      QMessageBox::critical(nullptr, QStringLiteral("无法连接共享数据"),
+          QStringLiteral("请检查目录权限、数据格式和存档版本，或关闭多余窗口（同一目录最多 %1 个进程）。\n"
+                         "可用 tools\\run_demo.bat clean 开启独立演示。\n%2")
+              .arg(shared::kMaxPeers).arg(absForDisplay));
+      return 1;
     }
-  }
-  if (!dataReady && !Loader::loadAll(db(), qt::state().dataDir)) {
-    const QString msg = QStringLiteral("数据装载失败。\n\n数据目录：%1\n\n"
-                                       "请先运行 tools\\build.bat gen 生成测试数据，"
-                                       "或用参数指定正确的数据目录。")
-                            .arg(absForDisplay);
-    std::printf("[错误] 数据装载失败（目录 %s）\n", qt::state().dataDir);
-    QMessageBox::critical(nullptr, QStringLiteral("装载失败"), msg);
+  } else if (!Loader::loadAll(db(), qt::state().dataDir)) {
+    if (!shootMode) QMessageBox::critical(nullptr, QStringLiteral("数据装载失败"), absForDisplay);
     return 1;
   }
 
@@ -216,6 +192,7 @@ int main(int argc, char** argv) {
       qt::state().patient = 0;
       qt::state().loggedIn = true;
     } else if (!qt::LoginDialog::runLogin(nullptr)) {
+      shared::close();
       std::printf("[登录] 用户取消登录，退出。\n");
       return 0;
     }
@@ -230,8 +207,8 @@ int main(int argc, char** argv) {
   window.afterLoad();  // 状态栏摘要 + 切到第一页
 
   // ---- 逐页截图模式（开发与文档用）----
-  //   hospital_qt.exe --shots
-  // 把八个页面各渲染成一张 PNG 存到 build\qt_shots\。
+  //   patient.exe / admin.exe --shots _test/data
+  // 各角色可见页面存到 build/manual_shots/。
   // 为什么需要它：GUI 的自动化验证很容易被「窗口抢不到焦点」卡住，
   // 用 QWidget::grab() 直接渲染就绕开了这个问题，而且产物可以直接放文档里。
   if (shootMode) {

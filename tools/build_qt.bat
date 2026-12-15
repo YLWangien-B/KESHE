@@ -99,6 +99,5 @@ echo [OK] %ROOT%\build\patient.exe   (患者端)
 echo [OK] %ROOT%\build\admin.exe     (管理端)
 echo      Run them with:  tools\run_qt.bat patient
 echo                      tools\run_qt.bat admin
-echo      Add --shared to either one to share the same data:
-echo                      tools\run_qt.bat patient --shared
+echo      Shared by default. For an isolated demo use tools\run_sandbox.bat
 exit /b 0
