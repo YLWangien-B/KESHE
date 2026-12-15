@@ -94,6 +94,16 @@ if /I "%~1"=="rebuild" set "EXTRA=--clean-first"
 cmake --build "%BUILDDIR%" --parallel %EXTRA%
 if errorlevel 1 exit /b 1
 
+if /I "%~1"=="test" (
+    cmake --build "%BUILDDIR%" --parallel --target patient_check admin_check
+    if errorlevel 1 exit /b 1
+    cd /d "%ROOT%" || exit /b 1
+    set "PATH=%QTDIR%\bin;%PATH%"
+    set "QT_SCALE_FACTOR=0.7"
+    build\patient_check.exe || exit /b 1
+    build\admin_check.exe || exit /b 1
+)
+
 echo.
 echo [OK] %ROOT%\build\patient.exe   (患者端)
 echo [OK] %ROOT%\build\admin.exe     (管理端)

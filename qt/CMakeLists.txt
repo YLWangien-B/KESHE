@@ -117,3 +117,12 @@ foreach(role patient admin)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../build")
 endforeach()
 target_compile_definitions(admin PRIVATE APP_ROLE_ADMIN)
+
+# 仅按需编译检查程序。测试创建临时数据目录，不访问日常存档。
+foreach(role patient admin)
+    add_executable(${role}_check EXCLUDE_FROM_ALL ../tools/ui_check.cpp src/qt_role.cpp)
+    target_link_libraries(${role}_check PRIVATE hospital_ui)
+    set_target_properties(${role}_check PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../build")
+endforeach()
+target_compile_definitions(admin_check PRIVATE APP_ROLE_ADMIN)
