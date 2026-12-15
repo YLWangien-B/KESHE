@@ -28,10 +28,7 @@ TriagePage::TriagePage(QWidget* parent) : PageBase(parent) {
   auto* root = new QVBoxLayout(this);
 
   root->addWidget(makePageTitle(QStringLiteral("智能导诊")));
-  root->addWidget(makeHint(QStringLiteral(
-      "症状与科室的关联用<b>带权二部图</b>表示（题目实现提示第 1 条）："
-      "两侧顶点分别是症状和科室，边权 1..5 是关联强度。"
-      "选中症状后，对每个科室做「邻域加权求和」得到得分，再用插入排序取前几名。")));
+  root->addWidget(makeHint(QStringLiteral("勾选至多 8 种症状，查看匹配科室和推荐理由。结果用于演示挂号流程，不能用于诊断。")));
 
   auto* body = new QHBoxLayout();
 
@@ -53,6 +50,7 @@ TriagePage::TriagePage(QWidget* parent) : PageBase(parent) {
   auto* btnRow = new QHBoxLayout();
   auto* runBtn = new QPushButton(QStringLiteral("开始导诊"), leftBox);
   runBtn->setDefault(true);
+  runBtn->setObjectName(QStringLiteral("primary"));
   auto* clearBtn = new QPushButton(QStringLiteral("清空"), leftBox);
   btnRow->addWidget(runBtn);
   btnRow->addWidget(clearBtn);
@@ -144,6 +142,12 @@ void TriagePage::buildSymptomChecks() {
       int n = 0;
       for (QCheckBox* b : symptomBoxes_)
         if (b->isChecked()) ++n;
+      for (QCheckBox* b : symptomBoxes_) b->setEnabled(n < kMaxPick || b->isChecked());
+      selectedDept_ = -1;
+      goBookingBtn_->setEnabled(false);
+      lastResult_ = TriageResult();
+      resultTable_->setRowCount(0);
+      detailLabel_->setText(QStringLiteral("点击「开始导诊」更新推荐结果。"));
       pickedLabel_->setText(QStringLiteral("已选 %1 个症状（最多 %2 个）").arg(n).arg(kMaxPick));
     });
   }
@@ -152,10 +156,17 @@ void TriagePage::buildSymptomChecks() {
 
 void TriagePage::refreshPage() {
   buildSymptomChecks();
-  onClearPicked();
+  // 共享区刷新不清空患者正在填写的症状。
+  if (lastResult_.count) {
+    const int row = resultTable_->currentRow();
+    onRunTriage();
+    if (row > 0 && row < lastResult_.count) { resultTable_->selectRow(row); onResultClicked(row, 0); }
+  }
 }
 
 void TriagePage::onClearPicked() {
+  selectedDept_ = -1;
+  goBookingBtn_->setEnabled(false);
   for (QCheckBox* cb : symptomBoxes_) cb->setChecked(false);
   resultTable_->setRowCount(0);
   lastResult_ = TriageResult();
@@ -222,6 +233,7 @@ void TriagePage::onRunTriage() {
         const QColor dc = deptColor(it.dept);
         item->setForeground(dc.lighter(150));
       }
+      item->setToolTip(cells[c]);
       resultTable_->setItem(r, c, item);
     }
   }

@@ -12,6 +12,7 @@
 #include <QToolTip>
 
 #include "qt_common.h"
+#include "service_extra.h"
 
 namespace qt {
 
@@ -20,7 +21,8 @@ namespace qt {
 // =============================================================================
 SlotGrid::SlotGrid(QWidget* parent) : QWidget(parent) {
   setMouseTracking(true);  // 不按键也能收到 mouseMove，用于悬停高亮
-  setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+  setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  setMinimumWidth(510);
 }
 
 void SlotGrid::setDoctor(int doctor) {
@@ -43,9 +45,10 @@ QSize SlotGrid::sizeHint() const {
 }
 
 QRect SlotGrid::cellRect(int day, int slot) const {
-  const int x = kLeftLabelW + kGap + day * (kCellW + kGap);
+  const int cell = (width() - kLeftLabelW - kGap) / kMaxDay - kGap;
+  const int x = kLeftLabelW + kGap + day * (cell + kGap);
   const int y = kHeaderH + kGap + slot * (kCellH + kGap);
-  return QRect(x, y, kCellW, kCellH);
+  return QRect(x, y, cell, kCellH);
 }
 
 bool SlotGrid::cellAt(int x, int y, int* day, int* slot) const {
@@ -73,7 +76,7 @@ void SlotGrid::paintEvent(QPaintEvent*) {
   p.setFont(bold);
   p.setPen(QColor(0xC8, 0xCE, 0xD6));
   for (int d = 0; d < kMaxDay; ++d) {
-    const QRect r(kLeftLabelW + kGap + d * (kCellW + kGap), 4, kCellW, kHeaderH - 6);
+    const QRect r(cellRect(d, 0).x(), 4, cellRect(d, 0).width(), kHeaderH - 6);
     p.drawText(r, Qt::AlignCenter, dayText(d));
   }
 
@@ -85,27 +88,26 @@ void SlotGrid::paintEvent(QPaintEvent*) {
 
   // ---- 格子 ----
   QFont small = font();
-  small.setPointSizeF(font().pointSizeF() * 0.92);
+  small.setPixelSize(13);
   for (int d = 0; d < kMaxDay; ++d) {
     for (int s = 0; s < 2; ++s) {
       const QRect r = cellRect(d, s);
       const SlotState st = slotState(h, doctor_, d, s);
 
-      // 底色：号源状态决定；未选中时压暗一点，让选中的格子跳出来
-      QColor fill = slotColor(st);
-      if (st == SLOT_NONE || st == SLOT_STOPPED) {
-        fill.setAlpha(70);
-      } else {
-        fill.setAlpha(235);
-      }
-      p.setBrush(fill);
+      const bool busy = state().loggedIn && st != SLOT_NONE && st != SLOT_STOPPED &&
+                        BookingOps::sameSlotConflict(h, state().patient, d, s);
+      const bool open = st == SLOT_OK || st == SLOT_TIGHT;
+      p.setBrush(busy ? QColor("#383251") :
+                 st == SLOT_OK ? QColor("#19433f") :
+                 st == SLOT_TIGHT ? QColor("#4d3b22") :
+                 st == SLOT_FULL ? QColor("#512d37") : QColor("#1a2837"));
 
       // 边框：选中 > 悬停 > 普通
       const bool selected = (d == selDay_ && s == selSlot_);
       const bool hovered = (d == hoverDay_ && s == hoverSlot_);
       QPen pen;
       if (selected) {
-        pen = QPen(QColor(0xF0, 0xD0, 0x60), 2.5);
+        pen = QPen(QColor("#8ed8ff"), 2.5);
       } else if (hovered) {
         pen = QPen(QColor(0xFF, 0xFF, 0xFF, 0xB0), 1.5);
       } else {
@@ -116,7 +118,10 @@ void SlotGrid::paintEvent(QPaintEvent*) {
 
       // 文字：有排班就「余/总」，没排班就「不出诊」
       p.setFont(small);
-      if (st == SLOT_NONE) {
+      if (busy) {
+        p.setPen(QColor("#d6c3ff"));
+        p.drawText(r, Qt::AlignCenter, QStringLiteral("已约时段"));
+      } else if (st == SLOT_NONE) {
         p.setPen(QColor(0x9A, 0xA0, 0xA6));
         p.drawText(r, Qt::AlignCenter, QStringLiteral("不出诊"));
       } else if (st == SLOT_STOPPED) {
@@ -126,7 +131,7 @@ void SlotGrid::paintEvent(QPaintEvent*) {
         const int left = h.remaining(doctor_, d, s);
         const int quota = h.slot(doctor_, d, s).quota;
         // 选中格用深色字压在浅色底上，其余用白字
-        p.setPen(QColor(0xFF, 0xFF, 0xFF));
+        p.setPen(!open ? QColor("#fa9498") : st == SLOT_TIGHT ? QColor("#ffce75") : QColor("#91f0da"));
         p.drawText(r, Qt::AlignCenter, QStringLiteral("%1 / %2").arg(left).arg(quota));
       }
     }
@@ -138,14 +143,7 @@ void SlotGrid::mousePressEvent(QMouseEvent* event) {
   int day = -1, slot = -1;
   if (!cellAt(event->pos().x(), event->pos().y(), &day, &slot)) return;
 
-  Hospital& h = db();
-  const SlotState st = slotState(h, doctor_, day, slot);
-  // 不出诊 / 停诊的格子不响应点击 —— 点了也没有可预约的东西
-  if (st == SLOT_NONE || st == SLOT_STOPPED) {
-    QToolTip::showText(event->globalPosition().toPoint(), slotStateText(h, doctor_, day, slot),
-                       this);
-    return;
-  }
+  // 停诊与未排班的格子也能选中，以便找到同一时段的替代医生。
   setSelection(day, slot);
   Q_EMIT slotClicked(day, slot);
 }

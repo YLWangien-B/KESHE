@@ -62,7 +62,7 @@ class SlotGrid : public QWidget {
   QSize sizeHint() const override;
 
  Q_SIGNALS:
-  // 用户点了某个格子（只发「可以约」或「已满」的格子；不出诊的格子点了没意义）
+  // 任意时段都可查看，能否提交由业务层校验。
   void slotClicked(int day, int slot);
 
  protected:

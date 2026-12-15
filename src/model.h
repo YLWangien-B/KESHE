@@ -87,6 +87,7 @@ enum BookStatus {
   CANCELLED = 2,
   STOPPED_CANCEL = 3,
   RESCHEDULED = 4,
+  MOVED_BY_PATIENT = 5,  // 患者主动改约，原凭证留档
 };
 
 struct Booking {

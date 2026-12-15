@@ -182,7 +182,7 @@ void HomePage::rebuildCards() {
   auto* detail = new QLabel(
       QStringLiteral("%1（%2）· 评分 %3<br>就诊地点：<b>%4</b><br>凭证号：%5")
           .arg(QString::fromUtf8(d.code), QString::fromUtf8(d.title),
-               QString::fromUtf8(rankText), roomName(h, d.room),
+               QString::fromUtf8(rankText), roomLabel(h, d.room).toHtmlEscaped(),
                QString::fromUtf8(b.ticket)),
       box);
   detail->setTextFormat(Qt::RichText);
@@ -192,6 +192,8 @@ void HomePage::rebuildCards() {
   auto* btnRow = new QHBoxLayout();
   auto* queueBtn = new QPushButton(QStringLiteral("签到候诊"), box);
   queueBtn->setMinimumHeight(40);
+  queueBtn->setObjectName(QStringLiteral("primary"));
+  if (h.visits.checkedIn[best]) queueBtn->setText(QStringLiteral("查看候诊"));
   auto* routeBtn = new QPushButton(QStringLiteral("怎么去"), box);
   routeBtn->setMinimumHeight(40);
   btnRow->addWidget(queueBtn);
@@ -201,11 +203,13 @@ void HomePage::rebuildCards() {
 
   cardLayout_->addWidget(box);
 
-  connect(queueBtn, &QPushButton::clicked, this, [this]() {
+  routeBtn->setEnabled(d.room >= 0);
+  connect(queueBtn, &QPushButton::clicked, this, [this, best]() {
+    state().jumpBooking = best;
     if (auto* w = qobject_cast<MainWindow*>(window())) w->switchPage(PAGE_QUEUE);
   });
-  connect(routeBtn, &QPushButton::clicked, this, [this]() {
-    if (auto* w = qobject_cast<MainWindow*>(window())) w->switchPage(PAGE_ROUTE);
+  connect(routeBtn, &QPushButton::clicked, this, [this, best]() {
+    if (auto* w = qobject_cast<MainWindow*>(window())) w->showVisitRoute(best);
   });
 }
 

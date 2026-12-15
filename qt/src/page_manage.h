@@ -34,6 +34,10 @@ class ManagePage : public PageBase {
 
  private:
   void fillTable();
+  void onMove();
+  QPushButton* moveBtn_ = nullptr;
+  QPushButton* checkInBtn_ = nullptr;
+  QPushButton* routeBtn_ = nullptr;
   // 按「患者 + 凭证号」定位并取消
   bool cancelBooking(int patient, const QString& ticket);
 

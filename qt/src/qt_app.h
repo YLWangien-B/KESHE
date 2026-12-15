@@ -50,6 +50,7 @@ class MainWindow : public QMainWindow {
 
   // 切到某一页（菜单、工具栏、导航栏、跨页跳转都走这里）
   void switchPage(int page);
+  void showVisitRoute(int index);
   int currentPage() const;
 
   // 数据装载完成后调用：填好状态栏摘要、切换并刷新首页。

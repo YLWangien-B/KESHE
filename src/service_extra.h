@@ -153,10 +153,10 @@ inline int rankQuality(const Hospital& h, int dept, int* out, int cap) {
 
     int k = cnt;
     while (k > 0 && rankQualityScore(h, out[k - 1]) < sc) {
-      out[k] = out[k - 1];
+      if (k < cap) out[k] = out[k - 1];
       --k;
     }
-    out[k] = i;
+    if (k < cap) out[k] = i;
     if (cnt < cap) ++cnt;
   }
   return cnt;
@@ -175,10 +175,10 @@ inline int rank(const Hospital& h, int dept, int day, int slot, int* out, int ca
     // 插入排序：按推荐分从大到小，同分按下标（保证次序稳定）
     int k = cnt;
     while (k > 0 && score(h, out[k - 1], day, slot) < sc) {
-      out[k] = out[k - 1];
+      if (k < cap) out[k] = out[k - 1];
       --k;
     }
-    out[k] = i;
+    if (k < cap) out[k] = i;
     if (cnt < cap) ++cnt;
   }
   return cnt;
@@ -282,8 +282,9 @@ namespace BookingOps {
 
 // 同一患者在同一时段是否已经有「已预约」的记录。
 // 有则返回那条记录的凭证号（可直接拿去显示），没有返回 nullptr。
-inline const char* sameSlotConflict(const Hospital& h, int patient, int day, int slot) {
+inline const char* sameSlotConflict(const Hospital& h, int patient, int day, int slot, int except = -1) {
   for (int i = 0; i < h.bookings.size(); ++i) {
+    if (i == except) continue;
     const Booking& b = h.bookings[i];
     if (b.patient != patient) continue;
     if (b.status != BOOKED) continue;  // 取消/完成/被改约的不算冲突
@@ -298,6 +299,7 @@ struct Receipt {
   Result result = INVALID;
   Booking booking{};
   int left = 0;
+  int index = -1;
 };
 
 // 在持锁期间创建记录。自动改约也走这条路径，只有落表成功才消耗凭证号和余号。
@@ -318,11 +320,22 @@ inline int appendLocked(Hospital& h, int patient, int doctor, int day, int slot)
   return index;
 }
 
-inline Receipt create(Hospital& h, int patient, int doctor, int day, int slot) {
+// replace 指定要改约的原凭证。先校验新号并入表，再释放旧号，失败不丢原预约。
+inline Receipt create(Hospital& h, int patient, int doctor, int day, int slot,
+                      int replace = -1, int expectedDoctor = -1) {
   shared::Lock lock;
   Receipt r;
   if (patient < 0 || patient >= h.patients.size() || !h.hasSchedule(doctor, day, slot)) return r;
-  const char* dup = sameSlotConflict(h, patient, day, slot);
+  if (replace >= 0) {
+    r.result = NOT_ACTIVE;
+    if (replace >= h.bookings.size()) return r;
+    const Booking& old = h.bookings[replace];
+    if (old.patient != patient || old.doctor != expectedDoctor || old.status != BOOKED ||
+        h.visits.checkedIn[replace] || !h.hasSchedule(old.doctor, old.day, old.slot) ||
+        h.doctors[old.doctor].dept != h.doctors[doctor].dept ||
+        (doctor == old.doctor && day == old.day && slot == old.slot)) return r;
+  }
+  const char* dup = sameSlotConflict(h, patient, day, slot, replace);
   if (dup) {
     r.result = CONFLICT;
     std::snprintf(r.booking.ticket, sizeof(r.booking.ticket), "%s", dup);
@@ -336,7 +349,16 @@ inline Receipt create(Hospital& h, int patient, int doctor, int day, int slot) {
       r.result = TABLE_FULL;
       return r;
     }
+    if (replace >= 0) {
+      Booking& old = h.bookings[replace];
+      auto& previous = h.slot(old.doctor, old.day, old.slot);
+      if (previous.booked > 0) --previous.booked;
+      previous.version = ++h.versionClock;
+      old.status = MOVED_BY_PATIENT;
+      shared::logOp(shared::OP_MOVE, patient, old.doctor, replace);
+    }
     r.result = OK;
+    r.index = i;
     r.booking = h.bookings[i];
     r.left = h.remaining(doctor, day, slot);
     shared::logOp(shared::OP_BOOK, patient, doctor, i);
@@ -352,7 +374,7 @@ inline const char* errorText(Result r) {
     case FULL: return "该时段号源已满，请重新选择。";
     case TABLE_FULL: return "预约记录表已满，预约失败。";
     case NOT_FOUND: return "没有找到该凭证号。";
-    case NOT_ACTIVE: return "该预约已失效或已完成，无法取消。";
+    case NOT_ACTIVE: return "原预约已变化或不满足操作条件，请刷新后重试。";
     default: return "患者不存在或该时段不出诊。";
   }
 }
@@ -392,6 +414,37 @@ inline void acknowledge(Hospital& h, int patient, unsigned through) {
       through <= h.visits.readThrough[patient]) return;
   h.visits.readThrough[patient] = through;
   shared::bump();
+}
+
+// 先按一周内的时间顺序，再按该时段医生综合分，返回可直接选中的候选项。
+struct Choice { int doctor, day, slot; };
+inline int choices(const Hospital& h, int patient, int dept, Choice* out, int cap,
+                   int replace = -1, int onlyDoctor = -1, int skipDoctor = -1,
+                   int skipDay = -1, int skipSlot = -1) {
+  if (dept < 0 || dept >= h.depts.size() || patient < 0 || patient >= h.patients.size() ||
+      replace >= h.bookings.size() || !out || cap <= 0) return 0;
+  if (replace >= 0 && (h.bookings[replace].patient != patient ||
+      h.bookings[replace].status != BOOKED || h.visits.checkedIn[replace])) return 0;
+  int count = 0;
+  for (int day = 0; day < kMaxDay; ++day) {
+    for (int slot = 0; slot < 2; ++slot) {
+      if (sameSlotConflict(h, patient, day, slot, replace)) continue;
+      int docs[kMaxDoctor];
+      const int n = DoctorRank::rank(h, dept, day, slot, docs, kMaxDoctor);
+      for (int i = 0; i < n; ++i) {
+        const int d = docs[i];
+        if (onlyDoctor >= 0 && onlyDoctor != d) continue;
+        if (skipDoctor == d && skipDay == day && skipSlot == slot) continue;
+        if (replace >= 0) {
+          const Booking& old = h.bookings[replace];
+          if (old.doctor == d && old.day == day && old.slot == slot) continue;
+        }
+        out[count++] = {d, day, slot};
+        if (count == cap) return count;
+      }
+    }
+  }
+  return count;
 }
 
 }  // namespace BookingOps
@@ -619,6 +672,7 @@ inline int recommend(const Hospital& h, int dept, int day, int slot, int* out, i
     if (d == dept) continue;
     if (freeSlots(h, d, day, slot) <= 0) continue;  // 没号的不推荐
     const int s = similarity(h, dept, d);
+    if (s <= 0) continue;  // 没有共同症状不能作为相近科室推荐
 
     // 从后往前找插入位置（按相似度从大到小）
     int k = cnt;

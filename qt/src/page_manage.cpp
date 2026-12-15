@@ -13,6 +13,8 @@
 #include <QVBoxLayout>
 
 #include "qt_common.h"
+#include "qt_app.h"
+#include "qt_role.h"
 #include <QInputDialog>
 
 #include "shared_db.h"
@@ -24,24 +26,49 @@ ManagePage::ManagePage(QWidget* parent) : PageBase(parent) {
   auto* layout = new QVBoxLayout(this);
 
   layout->addWidget(makePageTitle(QStringLiteral("预约管理")));
-  layout->addWidget(makeHint(QStringLiteral(
-      "预约记录存在顺序表里。取消时把该时段的号源退回，并递增槽的版本号 ——"
-      "这样此前看到的余号信息立刻作废，与预约时用的是同一套版本号机制。")));
+  layout->addWidget(makeHint(isPatient()
+      ? QStringLiteral("选择预约后可改约、取消、查看路线或前往签到。已完成的就诊可评价一次。")
+      : QStringLiteral("选择患者查看预约和历史记录，取消时会退回号源并撤销对应签到。")));
 
   // ---- 选患者 ----
   auto* row = new QHBoxLayout();
-  row->addWidget(new QLabel(QStringLiteral("查看哪位患者的预约："), this));
+  if (isAdmin()) row->addWidget(new QLabel(QStringLiteral("患者"), this));
   patientCombo_ = new QComboBox(this);
   patientCombo_->setMinimumWidth(220);
   row->addWidget(patientCombo_);
+  patientCombo_->setVisible(isAdmin());
+  auto patientButton = [&](const QString& text) {
+    auto* button = new QPushButton(text, this);
+    button->setVisible(isPatient());
+    button->setEnabled(false);
+    row->addWidget(button);
+    return button;
+  };
+  checkInBtn_ = patientButton(QStringLiteral("前往签到"));
+  checkInBtn_->setObjectName(QStringLiteral("primary"));
+  routeBtn_ = patientButton(QStringLiteral("就诊路线"));
+  moveBtn_ = patientButton(QStringLiteral("改约"));
+  connect(moveBtn_, &QPushButton::clicked, this, &ManagePage::onMove);
+  connect(checkInBtn_, &QPushButton::clicked, this, [this]() {
+    const auto* item = table_->item(table_->currentRow(), 0);
+    if (!item) return;
+    state().jumpBooking = item->data(Qt::UserRole).toInt();
+    if (auto* w = qobject_cast<MainWindow*>(window())) w->switchPage(PAGE_QUEUE);
+  });
+  connect(routeBtn_, &QPushButton::clicked, this, [this]() {
+    const auto* item = table_->item(table_->currentRow(), 0);
+    if (!item) return;
+    if (auto* w = qobject_cast<MainWindow*>(window())) w->showVisitRoute(item->data(Qt::UserRole).toInt());
+  });
   row->addSpacing(12);
-  cancelBtn_ = new QPushButton(QStringLiteral("取消选中的预约"), this);
+  cancelBtn_ = new QPushButton(QStringLiteral("取消预约"), this);
   cancelBtn_->setEnabled(false);
   row->addWidget(cancelBtn_);
 
   // 扩展要求第 3 条：就诊完成后可以评价医生
-  rateBtn_ = new QPushButton(QStringLiteral("评价选中的就诊"), this);
+  rateBtn_ = new QPushButton(QStringLiteral("评价医生"), this);
   rateBtn_->setEnabled(false);
+  rateBtn_->setVisible(isPatient());
   rateBtn_->setToolTip(QStringLiteral("只有状态为「已完成」且还没评价过的记录才能评价"));
   row->addWidget(rateBtn_);
   row->addStretch(1);
@@ -51,14 +78,6 @@ ManagePage::ManagePage(QWidget* parent) : PageBase(parent) {
   // 窗口不够宽时会被压成「…记录」+「录。」两行，很难看。
   summary_ = makeHint(QString());
   layout->addWidget(summary_);
-
-  // 说清评价条件 —— 否则用户看到「评价」按钮一直是灰的，会以为没做这个功能。
-  layout->addWidget(makeHint(QStringLiteral(
-      "<b>怎么评价医生：</b>先选中一条状态为「已完成」、"
-      "「评价」列显示「<span style='color:#d8b050;'>待评价</span>」的记录，"
-      "再点「评价选中的就诊」。<br>"
-      "「已完成」由管理端在「候诊队列」里点「就诊完成」后产生；"
-      "评价会计入医生评分，并影响推荐排序（评分占综合分 50%）。")));
 
   // ---- 记录表 ----
   table_ = new QTableWidget(this);
@@ -150,6 +169,7 @@ void ManagePage::fillTable() {
       case FINISHED: status = QStringLiteral("已完成"); break;
       case CANCELLED: status = QStringLiteral("已取消"); break;
       case STOPPED_CANCEL: status = QStringLiteral("因停诊取消"); break;
+      case MOVED_BY_PATIENT: status = QStringLiteral("已主动改约"); break;
       case RESCHEDULED: status = QStringLiteral("因停诊改约"); break;
       default: status = QStringLiteral("未知"); break;
     }
@@ -193,12 +213,15 @@ void ManagePage::fillTable() {
   rateBtn_->setEnabled(false);
   pendingPatient_ = -1;
   pendingTicket_.clear();
-  if (target >= 0) onTableSelectionChanged();
+  onTableSelectionChanged();
 }
 
 void ManagePage::onTableSelectionChanged() {
+  moveBtn_->setEnabled(false);
+  checkInBtn_->setEnabled(false);
+  routeBtn_->setEnabled(false);
   const int row = table_->currentRow();
-  if (row < 0) {
+  if (row < 0 || table_->selectedItems().isEmpty()) {
     cancelBtn_->setEnabled(false);
     rateBtn_->setEnabled(false);   // 没有选中行时评价按钮也必须禁用，
                                    // 否则会留着上一次的可用状态，点了却没反应
@@ -211,10 +234,60 @@ void ManagePage::onTableSelectionChanged() {
   // 只有「已预约」的才能取消
   QTableWidgetItem* status = table_->item(row, 4);
   cancelBtn_->setEnabled(status && status->text() == QStringLiteral("已预约"));
+  const int index = item->data(Qt::UserRole).toInt();
+  if (cancelBtn_->isEnabled() && index >= 0 && index < db().bookings.size()) {
+    const Booking& b = db().bookings[index];
+    moveBtn_->setEnabled(!db().visits.checkedIn[index]);
+    checkInBtn_->setEnabled(true);
+    checkInBtn_->setText(db().visits.checkedIn[index] ? QStringLiteral("查看候诊") : QStringLiteral("前往签到"));
+    routeBtn_->setEnabled(db().doctors[b.doctor].room >= 0);
+  }
   // 只有「已完成」且还没评过的才能评价
   QTableWidgetItem* rateItem = table_->item(row, 6);
-  rateBtn_->setEnabled(status && status->text() == QStringLiteral("已完成") && rateItem &&
+  rateBtn_->setEnabled(isPatient() && status && status->text() == QStringLiteral("已完成") && rateItem &&
                        rateItem->text() == QStringLiteral("待评价"));
+}
+
+void ManagePage::onMove() {
+  const auto* item = table_->item(table_->currentRow(), 0);
+  if (!item || !isPatient()) return;
+  const int index = item->data(Qt::UserRole).toInt();
+  auto& h = db();
+  if (index < 0 || index >= h.bookings.size()) return;
+  const Booking b = h.bookings[index];
+  if (b.patient != state().patient || b.status != BOOKED) { refreshPage(); return; }
+  const int dept = h.doctors[b.doctor].dept;
+  BookingOps::Choice options[kMaxDoctor * kMaxDay * 2];
+  const int count = BookingOps::choices(h, b.patient, dept, options, kMaxDoctor * kMaxDay * 2, index);
+  if (count == 0) {
+    QMessageBox::information(this, QStringLiteral("改约"), QStringLiteral("暂时没有可改约的同科室号源，原预约已保留。"));
+    return;
+  }
+  QStringList names;
+  for (int i = 0; i < count; ++i) {
+    const auto& c = options[i];
+    names << QStringLiteral("%1    %2    余 %3 号    %4")
+        .arg(timeText(c.day, c.slot), doctorLabel(h, c.doctor))
+        .arg(h.remaining(c.doctor, c.day, c.slot)).arg(roomLabel(h, h.doctors[c.doctor].room));
+  }
+  bool ok = false;
+  const QString selected = QInputDialog::getItem(this, QStringLiteral("同科室改约"),
+      QStringLiteral("原预约 %1    %2    %3    %4\n请选择新号源。确认成功后将释放原号并生成新凭证。")
+          .arg(QString::fromUtf8(b.ticket), deptName(h, dept), doctorName(h, b.doctor), timeText(b.day, b.slot)),
+      names, 0, false, &ok);
+  const int pos = names.indexOf(selected);
+  if (!ok || pos < 0) return;
+  const auto& c = options[pos];
+  const auto result = BookingOps::create(h, b.patient, c.doctor, c.day, c.slot, index, b.doctor);
+  if (result.result == BookingOps::OK) {
+    state().jumpBooking = result.index;
+    QMessageBox::information(this, QStringLiteral("改约成功"),
+        QStringLiteral("新凭证 %1\n%2").arg(QString::fromUtf8(result.booking.ticket), selected.section(QStringLiteral("    余"), 0, 0) +
+            QStringLiteral("    ") + roomLabel(h, h.doctors[c.doctor].room)));
+  } else {
+    QMessageBox::warning(this, QStringLiteral("未完成改约"), QString::fromUtf8(BookingOps::errorText(result.result)));
+  }
+  refreshPage();
 }
 
 void ManagePage::onCancelClicked() {
@@ -240,7 +313,7 @@ void ManagePage::onCancelClicked() {
   const QString detail =
       QStringLiteral("确定要取消预约 <b>%1</b> 吗？<br><br>"
                      "患者：%2<br>医生：%3 %4（%5）<br>时间：%6<br>地点：%7<br><br>"
-                     "取消后该时段的号源会退回，其他人可以重新预约。")
+                     "取消后退回号源，如已签到将一并退出该次候诊。")
           .arg(pendingTicket_, patientLabel(h, target->patient),
                QString::fromUtf8(h.doctors[target->doctor].code),
                QString::fromUtf8(h.doctors[target->doctor].name),

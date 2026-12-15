@@ -79,6 +79,35 @@ int main() {
   CHECK(book(b, y, 0) == BookingOps::TABLE_FULL);
   CHECK(h.ticketSeq == 1 && h.versionClock == version && h.remaining(y, 0, 0) == 9);
   CHECK(StopClinic::applyAndReschedule(h, x, 0, 0).failed == 1 && h.ticketSeq == 1);
+  CHECK(load());
+  const int dept = h.doctors[x].dept;
+  int guard[2] = {-1, 999};
+  CHECK(DoctorRank::rank(h, dept, 0, 0, guard, 1) == 1 && guard[1] == 999);
+  CHECK(DoctorRank::rankQuality(h, dept, guard, 1) == 1 && guard[1] == 999);
+  CHECK(book(a, x, 0) == BookingOps::OK && book(a, x, 2) == BookingOps::OK);
+  BookingOps::Choice choices[32];
+  const int n = BookingOps::choices(h, a, dept, choices, 32);
+  CHECK(n > 0);
+  for (int i = 0; i < n; ++i) {
+    const auto& c = choices[i];
+    CHECK(h.remaining(c.doctor, c.day, c.slot) > 0 &&
+          !BookingOps::sameSlotConflict(h, a, c.day, c.slot));
+  }
+  CHECK(BookingOps::create(h, a, y, 2, 0, 0, x).result == BookingOps::CONFLICT);
+  CHECK(h.bookings[0].status == BOOKED && h.bookings.size() == 2);
+  CHECK(BookingOps::create(h, b, y, 0, 0, 0, x).result == BookingOps::NOT_ACTIVE);
+  CHECK(BookingOps::create(h, a, y, 0, 0, 0, x).index == 2);
+  CHECK(h.bookings[0].status == MOVED_BY_PATIENT && h.remaining(x, 0, 0) == 15);
+  CHECK(h.remaining(y, 0, 0) == 8 && h.bookings[2].status == BOOKED);
+  CHECK(Queue::checkIn(h, a, y, 2) == QUEUE_OK);
+  CHECK(BookingOps::create(h, a, x, 0, 0, 2, y).result == BookingOps::NOT_ACTIVE);
+  CHECK(Health::check(h).ok());
+  int rec[kMaxDept];
+  const int nr = Referral::recommend(h, dept, 0, 0, rec, kMaxDept);
+  CHECK(nr > 0);
+  for (int i = 0; i < nr; ++i)
+    CHECK(rec[i] != dept && Referral::similarity(h, dept, rec[i]) > 0 &&
+          Referral::freeSlots(h, rec[i], 0, 0) > 0);
   std::printf("[PASS] %d checks\n", checks);
   return 0;
 }

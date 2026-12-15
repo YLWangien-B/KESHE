@@ -24,7 +24,7 @@ class BookingPage : public PageBase {
   void refreshPage() override;
 
  private Q_SLOTS:
-  void onPatientChanged(int index);
+  void selectChoice(int doctor, int day, int slot);
   void onDeptFilterChanged(int index);
   void onDoctorChanged(int index);
   void onSlotClicked(int day, int slot);
@@ -35,7 +35,10 @@ class BookingPage : public PageBase {
   void rebuildDoctorCombo();
   void updateSlotInfo();
 
-  QComboBox* patientCombo_ = nullptr;
+  QLabel* alternatives_ = nullptr;
+  QLabel* referral_ = nullptr;
+  QPushButton* options_[3]{};
+  QPushButton* referrals_[3]{};
   QComboBox* deptFilterCombo_ = nullptr;
   QComboBox* doctorCombo_ = nullptr;
   SlotGrid* grid_ = nullptr;

@@ -205,6 +205,7 @@ int main(int argc, char** argv) {
       QDir().mkpath(shotDir);
       {
         qt::LoginDialog dlg(nullptr);
+        dlg.setAttribute(Qt::WA_DontShowOnScreen);
         dlg.show();
         QApplication::processEvents();
         QApplication::processEvents();
@@ -224,6 +225,7 @@ int main(int argc, char** argv) {
 
   // ---- 主窗口 ----
   qt::MainWindow window;
+  if (shootMode) window.setAttribute(Qt::WA_DontShowOnScreen);
   window.show();
   window.afterLoad();  // 状态栏摘要 + 切到第一页
 

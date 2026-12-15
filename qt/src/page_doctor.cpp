@@ -13,6 +13,9 @@
 #include <QVBoxLayout>
 
 #include "qt_common.h"
+#include "qt_app.h"
+#include "qt_role.h"
+#include "service_extra.h"
 
 namespace qt {
 
@@ -20,10 +23,8 @@ DoctorPage::DoctorPage(QWidget* parent) : PageBase(parent) {
   auto* layout = new QVBoxLayout(this);
 
   layout->addWidget(makePageTitle(QStringLiteral("医生查询")));
-  layout->addWidget(makeHint(QStringLiteral(
-      "按科室 / 职称 / 擅长领域三种方式查。35 名医生放在顺序表里，"
-      "「按编号查」走散列表是平均 O(1)，而这里的三类查询是一次线性筛选 —— "
-      "规模只有 36 条，线性筛选比维护三个索引更划算。")));
+  layout->addWidget(makeHint(isPatient() ? QStringLiteral("通过科室、职称或擅长领域查询。双击医生可直接查看本周可约时段。")
+                                        : QStringLiteral("通过科室、职称或擅长领域查询医生及其出诊地点。")));
 
   // ---- 查询条件行 ----
   auto* row = new QHBoxLayout();
@@ -70,6 +71,32 @@ DoctorPage::DoctorPage(QWidget* parent) : PageBase(parent) {
   table_->setColumnWidth(5, 240);
   table_->setColumnWidth(6, 70);
   layout->addWidget(table_, 1);
+  if (isPatient()) {
+    auto* book = new QPushButton(QStringLiteral("查看所选医生的排班"), this);
+    book->setObjectName(QStringLiteral("primary"));
+    layout->addWidget(book, 0, Qt::AlignRight);
+    auto choose = [this]() {
+      auto* item = table_->item(table_->currentRow(), 0);
+      if (!item) return;
+      const int i = item->data(Qt::UserRole).toInt();
+      const auto& h = db();
+      if (i < 0 || i >= h.doctors.size()) return;
+      auto& st = state();
+      BookingOps::Choice first{};
+      BookingOps::choices(h, st.patient, h.doctors[i].dept, &first, 1, -1, i);
+      st.jumpToBooking = true;
+      st.jumpDoctor = i;
+      st.jumpDay = first.day;
+      st.jumpSlot = first.slot;
+      if (auto* w = qobject_cast<MainWindow*>(window())) w->switchPage(PAGE_BOOK);
+    };
+    connect(table_, &QTableWidget::itemSelectionChanged, this, [this, book]() {
+      book->setEnabled(!table_->selectedItems().isEmpty());
+    });
+    book->setEnabled(false);
+    connect(book, &QPushButton::clicked, this, choose);
+    connect(table_, &QTableWidget::cellDoubleClicked, this, choose);
+  }
 
   connect(modeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
           &DoctorPage::onModeChanged);
@@ -135,6 +162,7 @@ void DoctorPage::runQuery() {
     hits.append(i);
   }
 
+  table_->clearSelection();
   table_->setRowCount(hits.size());
   for (int r = 0; r < hits.size(); ++r) {
     const int i = hits[r];
@@ -145,7 +173,7 @@ void DoctorPage::runQuery() {
         deptName(h, d.dept),
         QString::fromUtf8(d.title),
         QString::fromUtf8(d.skill),
-        roomName(h, d.room),
+        roomLabel(h, d.room),
         d.rankCount > 0
             ? QStringLiteral("%1 分（%2 人）")
                   .arg(QString::number(static_cast<double>(d.rankSum) / d.rankCount, 'f', 1))
@@ -155,6 +183,7 @@ void DoctorPage::runQuery() {
     };
     for (int c = 0; c < cells.size(); ++c) {
       auto* item = new QTableWidgetItem(cells[c]);
+      item->setData(Qt::UserRole, i);
       if (c == 6 || c == 7) item->setTextAlignment(Qt::AlignCenter);
       table_->setItem(r, c, item);
     }

@@ -189,6 +189,22 @@ void MainWindow::buildPages() {
 // =============================================================================
 //  切页
 // =============================================================================
+void MainWindow::showVisitRoute(int index) {
+  const auto& h = db();
+  auto& st = state();
+  if (index < 0 || index >= h.bookings.size()) return;
+  const Booking& b = h.bookings[index];
+  if (b.status != BOOKED || b.patient != st.patient) { onRefreshCurrentPage(); return; }
+  const int room = h.doctors[b.doctor].room;
+  if (room < 0 || room >= h.rooms.size()) { notifier().warn(QStringLiteral("该医生尚未分配诊室")); return; }
+  const int entrance = h.findRoom("RA100");
+  st.routeFrom = entrance >= 0 ? entrance : 0;
+  st.routeTo = room;
+  st.jumpToRoom = true;
+  st.routeValid = false;
+  switchPage(PAGE_ROUTE);
+}
+
 void MainWindow::switchPage(int page) {
   if (page < 0 || page >= PAGE_COUNT) return;
   if (!pageEnabled(page) || pages_[page] == nullptr) return;

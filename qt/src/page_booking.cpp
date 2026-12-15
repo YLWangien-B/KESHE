@@ -11,6 +11,7 @@
 #include <cstring>
 
 #include <QComboBox>
+#include <QFrame>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -30,19 +31,11 @@ namespace qt {
 BookingPage::BookingPage(QWidget* parent) : PageBase(parent) {
   auto* layout = new QVBoxLayout(this);
 
-  layout->addWidget(makePageTitle(QStringLiteral("在线预约")));
-  layout->addWidget(makeHint(QStringLiteral(
-      "先选患者与医生，再在下面的号源格子上点一个时段。"
-      "预约时「检查停诊 → 检查余量 → 扣减 → 递增版本号」连着做完，中间不让出执行权，"
-      "所以不会超卖（题目实现提示第 4 条）。")));
-
-  // ---- 选择行 ----
+  layout->setContentsMargins(20, 14, 20, 12);
+  layout->setSpacing(12);
   auto* row = new QHBoxLayout();
-  row->addWidget(new QLabel(QStringLiteral("患者："), this));
-  patientCombo_ = new QComboBox(this);
-  patientCombo_->setMinimumWidth(180);
-  row->addWidget(patientCombo_);
-
+  row->addWidget(makePageTitle(QStringLiteral("在线预约")));
+  row->addStretch();
   row->addWidget(new QLabel(QStringLiteral("科室："), this));
   deptFilterCombo_ = new QComboBox(this);
   deptFilterCombo_->setMinimumWidth(150);
@@ -52,37 +45,68 @@ BookingPage::BookingPage(QWidget* parent) : PageBase(parent) {
   doctorCombo_ = new QComboBox(this);
   doctorCombo_->setMinimumWidth(300);
   row->addWidget(doctorCombo_);
-  row->addStretch(1);
   layout->addLayout(row);
 
-  // ---- 号源格子 ----
-  auto* gridRow = new QHBoxLayout();
+  auto* body = new QHBoxLayout;
+  body->setSpacing(18);
+  auto* left = new QVBoxLayout;
+  left->setSpacing(12);
+  left->addWidget(makeHint(QStringLiteral("本周排班    /    点击时段查看详情，格内数字为剩余号源与总号源。")));
   grid_ = new SlotGrid(this);
-  gridRow->addWidget(grid_, 0, Qt::AlignTop);
+  left->addWidget(grid_);
+  auto* legend = makeHint(QStringLiteral(
+      "<span style='color:#6ddbc7'>● 可预约</span>　　 <span style='color:#ffce75'>● 余号紧张</span>　　"
+      "<span style='color:#fa9498'>● 已满</span>　　 灰色为不出诊或停诊"));
+  left->addWidget(legend);
+  left->addSpacing(6);
+  alternatives_ = new QLabel(this);
+  left->addWidget(alternatives_);
+  auto makeOptions = [this, left](QPushButton** buttons) {
+    auto* line = new QHBoxLayout;
+    line->setSpacing(10);
+    for (int i = 0; i < 3; ++i) {
+      auto* btn = buttons[i] = new QPushButton(this);
+      btn->setCursor(Qt::PointingHandCursor);
+      btn->setMinimumHeight(60);
+      btn->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+      line->addWidget(btn, 1);
+      connect(btn, &QPushButton::clicked, this, [this, btn]() {
+        selectChoice(btn->property("doctor").toInt(), btn->property("day").toInt(),
+                     btn->property("slot").toInt());
+      });
+    }
+    left->addLayout(line);
+  };
+  makeOptions(options_);
+  referral_ = makeHint(QString());
+  left->addWidget(referral_);
+  makeOptions(referrals_);
+  left->addStretch();
+  body->addLayout(left, 3);
 
-  auto* rightCol = new QVBoxLayout();
+  auto* panel = new QFrame(this);
+  panel->setObjectName(QStringLiteral("selectionPanel"));
+  panel->setStyleSheet(QStringLiteral("#selectionPanel {background:#182839;border:1px solid #2d465e;border-radius:12px;}"));
+  auto* side = new QVBoxLayout(panel);
+  side->setContentsMargins(18, 16, 18, 16);
+  side->setSpacing(12);
+  side->addWidget(makeHint(QStringLiteral("预约详情")));
   slotInfo_ = new QLabel(this);
   slotInfo_->setWordWrap(true);
-  slotInfo_->setMinimumWidth(260);
+  slotInfo_->setMinimumWidth(215);
   slotInfo_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
-  rightCol->addWidget(slotInfo_);
-  rightCol->addStretch(1);
-
-  bookBtn_ = new QPushButton(QStringLiteral("生成预约凭证"), this);
+  side->addWidget(slotInfo_);
+  side->addStretch();
+  bookBtn_ = new QPushButton(QStringLiteral("确认预约"), this);
+  bookBtn_->setObjectName(QStringLiteral("primary"));
   bookBtn_->setMinimumHeight(42);
-  bookBtn_->setDefault(true);
-  rightCol->addWidget(bookBtn_);
-
+  side->addWidget(bookBtn_);
   myBookingsBtn_ = new QPushButton(QStringLiteral("查看我的预约"), this);
-  myBookingsBtn_->setMinimumHeight(34);
-  rightCol->addWidget(myBookingsBtn_);
+  myBookingsBtn_->setMinimumHeight(36);
+  side->addWidget(myBookingsBtn_);
+  body->addWidget(panel, 1);
+  layout->addLayout(body, 1);
 
-  gridRow->addLayout(rightCol, 1);
-  layout->addLayout(gridRow);
-  layout->addStretch(1);
-
-  connect(patientCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-          &BookingPage::onPatientChanged);
   connect(deptFilterCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
           &BookingPage::onDeptFilterChanged);
   connect(doctorCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -95,24 +119,6 @@ BookingPage::BookingPage(QWidget* parent) : PageBase(parent) {
 void BookingPage::refreshPage() {
   Hospital& h = db();
   QtState& st = state();
-
-  // 患者
-  {
-    const int keep = patientCombo_->currentIndex();
-    QSignalBlocker b(patientCombo_);
-    patientCombo_->clear();
-    for (int i = 0; i < h.patients.size(); ++i) patientCombo_->addItem(patientLabel(h, i));
-    int want = (keep >= 0 && keep < patientCombo_->count()) ? keep : st.patient;
-    if (want < 0 || want >= patientCombo_->count()) want = 0;
-    patientCombo_->setCurrentIndex(want);
-    st.patient = want;
-  }
-  // 患者端已登录：身份固定，不允许改成别人
-  if (st.loggedIn) {
-    patientCombo_->setCurrentIndex(st.patient);
-    patientCombo_->setEnabled(false);
-    patientCombo_->setToolTip(QStringLiteral("当前登录患者（不可切换）"));
-  }
 
   // 科室筛选（-1 = 全部）
   {
@@ -129,21 +135,25 @@ void BookingPage::refreshPage() {
       deptFilterCombo_->setCurrentIndex(0);
   }
 
-  // 导诊页点「去预约该科室」跳过来时，预选该科室的筛选
+  QSignalBlocker filterBlock(deptFilterCombo_);
   if (st.jumpDept >= 0) {
-    deptFilterCombo_->setCurrentIndex(st.jumpDept + 1);  // +1：第 0 项是「全部科室」
+    const int dept = st.jumpDept;
     st.jumpDept = -1;
+    deptFilterCombo_->setCurrentIndex(dept + 1);
+    BookingOps::Choice first{};
+    if (BookingOps::choices(h, st.patient, dept, &first, 1)) {
+      st.doctor = first.doctor;
+      st.day = first.day;
+      st.slot = first.slot;
+    }
   }
-
-  // 排班页点格子跳过来时，预填医生与时段
   if (st.jumpToBooking) {
     st.jumpToBooking = false;
     st.doctor = st.jumpDoctor;
     st.day = st.jumpDay;
     st.slot = st.jumpSlot;
-    // 把科室筛选对上这位医生所属科室
-    const int dept = h.doctors[st.doctor].dept;
-    deptFilterCombo_->setCurrentIndex(dept + 1);
+    if (st.doctor >= 0 && st.doctor < h.doctors.size())
+      deptFilterCombo_->setCurrentIndex(h.doctors[st.doctor].dept + 1);
   }
 
   rebuildDoctorCombo();
@@ -186,10 +196,13 @@ void BookingPage::rebuildDoctorCombo() {
   if (doctorCombo_->count() > 0) doctorCombo_->setCurrentIndex(target);
 }
 
-void BookingPage::onPatientChanged(int index) {
-  if (index < 0) return;
-  state().patient = index;
-  updateSlotInfo();
+void BookingPage::selectChoice(int doctor, int day, int slot) {
+  auto& st = state();
+  st.jumpToBooking = true;
+  st.jumpDoctor = doctor;
+  st.jumpDay = day;
+  st.jumpSlot = slot;
+  refreshPage();
 }
 
 void BookingPage::onDeptFilterChanged(int) {
@@ -220,7 +233,7 @@ void BookingPage::onBook() {
   Hospital& h = db();
   QtState& st = state();
 
-  const int patient = patientCombo_->currentIndex();
+  const int patient = st.patient;
   if (patient < 0) {
     notifier().warn(QStringLiteral("请先选择患者"));
     return;
@@ -271,7 +284,10 @@ void BookingPage::onBook() {
                     .arg(patientName(h, patient), doctorName(h, doctor), timeText(st.day, st.slot))
                     .arg(left));
 
-  if (box.clickedButton() == goManage) onShowMyBookings();
+  if (box.clickedButton() == goManage) {
+    st.jumpBooking = receipt.index;
+    onShowMyBookings();
+  }
 
   grid_->setDoctor(doctorCombo_->currentData().toInt());
   updateSlotInfo();
@@ -279,7 +295,7 @@ void BookingPage::onBook() {
 
 void BookingPage::onShowMyBookings() {
   QtState& st = state();
-  st.patient = patientCombo_->currentIndex();
+  if (!st.loggedIn) return;
   notifier().info(QStringLiteral("跳到预约管理，查看 %1 的预约").arg(patientName(db(), st.patient)));
   if (auto* w = qobject_cast<MainWindow*>(window())) w->switchPage(PAGE_MANAGE);
 }
@@ -287,85 +303,83 @@ void BookingPage::onShowMyBookings() {
 void BookingPage::updateSlotInfo() {
   Hospital& h = db();
   QtState& st = state();
-  if (doctorCombo_->count() == 0) {
-    slotInfo_->setText(QStringLiteral("该科室下没有出诊医生。"));
-    bookBtn_->setEnabled(false);
+  for (auto* btn : options_) btn->hide();
+  for (auto* btn : referrals_) btn->hide();
+  referral_->hide();
+  alternatives_->clear();
+  bookBtn_->setEnabled(false);
+  if (!doctorCombo_->count()) {
+    slotInfo_->setText(QStringLiteral("该科室暂无医生，请选择其他科室。"));
     return;
   }
-  const int doctor = doctorCombo_->currentData().toInt();
-  st.doctor = doctor;
+  shared::Lock lock;
+  const int doc = st.doctor = doctorCombo_->currentData().toInt();
+  const Doctor& d = h.doctors[doc];
+  const int day = st.day, slot = st.slot, dept = d.dept;
+  const auto ss = slotState(h, doc, day, slot);
+  const char* dup = BookingOps::sameSlotConflict(h, st.patient, day, slot);
+  const bool available = !dup && h.remaining(doc, day, slot) > 0 && !h.bookings.full();
+  bookBtn_->setEnabled(available);
+  bookBtn_->setText(available ? QStringLiteral("确认预约") : QStringLiteral("暂不可约"));
+  char rating[64];
+  Rating::text(d, rating, sizeof(rating));
+  QString reason = slotStateText(h, doc, day, slot);
+  if (dup) reason = QStringLiteral("同一时段已有凭证 %1，请换一个时间或在「我的」中改约。").arg(QString::fromUtf8(dup));
+  else if (h.bookings.full()) reason = QStringLiteral("预约记录已满，请联系服务台。");
+  const QString quota = h.hasSchedule(doc, day, slot) && ss != SLOT_STOPPED
+      ? QStringLiteral("余 %1 / %2 号").arg(h.remaining(doc, day, slot)).arg(h.slot(doc, day, slot).quota)
+      : QString();
+  slotInfo_->setText(QStringLiteral(
+      "<span style='font-size:20px;font-weight:600;'>%1</span>　%2<br>%3 · %4<p>患者评分　%5</p>"
+      "<p style='color:#a6b8c9'>出诊地点<br><span style='color:#e2ecf6'>%6</span></p>"
+      "<p style='font-size:16px'><b>%7</b>　%8</p><span style='color:%9'>%10</span>")
+      .arg(doctorName(h, doc).toHtmlEscaped(), QString::fromUtf8(d.code).toHtmlEscaped(),
+           deptName(h, dept).toHtmlEscaped(), QString::fromUtf8(d.title), QString::fromUtf8(rating),
+           roomLabel(h, d.room).toHtmlEscaped(), timeText(day, slot), quota,
+           available ? QStringLiteral("#6ddbc7") : QStringLiteral("#ffce75"), reason));
+  if (h.bookings.full()) return;
 
-  const SlotState ss = slotState(h, doctor, st.day, st.slot);
-  const QString stateText = slotStateText(h, doctor, st.day, st.slot);
-  QString info = QStringLiteral("<b>%1 %2</b><br>%3 %4<br>")
-                     .arg(QString::fromUtf8(h.doctors[doctor].code),
-                          QString::fromUtf8(h.doctors[doctor].name), deptName(h, h.doctors[doctor].dept),
-                          QString::fromUtf8(h.doctors[doctor].title));
-  info += QStringLiteral("出诊房间：%1<br>").arg(roomName(h, h.doctors[doctor].room));
+  auto setOption = [](QPushButton* button, int doctor, int day, int slot, const QString& title) {
+    button->setProperty("doctor", doctor);
+    button->setProperty("day", day);
+    button->setProperty("slot", slot);
+    button->setText(title);
+    button->show();
+  };
+  // 同时段优先，其他时段按周内时间和综合分补齐；不自动下单。
+  int ranked[kMaxDoctor];
+  int n = dup ? 0 : DoctorRank::rank(h, dept, day, slot, ranked, kMaxDoctor);
+  int count = 0;
+  auto add = [&](int doctor, int dd, int ss2) {
+    const QString title = QStringLiteral("%1  ·  %2\n余 %3 号    综合分 %4")
+        .arg(timeText(dd, ss2), doctorName(h, doctor)).arg(h.remaining(doctor, dd, ss2))
+        .arg(DoctorRank::score(h, doctor, dd, ss2));
+    setOption(options_[count++], doctor, dd, ss2, title);
+  };
+  for (int i = 0; i < n && count < 3; ++i)
+    if (ranked[i] != doc) add(ranked[i], day, slot);
+  BookingOps::Choice other[kMaxDoctor + 3];
+  const int more = BookingOps::choices(h, st.patient, dept, other, kMaxDoctor + 3);
+  for (int i = 0; i < more && count < 3; ++i)
+    if (other[i].day != day || other[i].slot != slot) add(other[i].doctor, other[i].day, other[i].slot);
+  alternatives_->setText(count ? QStringLiteral("同科室可约号源    ·    选择后可在右侧确认")
+                               : QStringLiteral("本周暂无其他不冲突的同科室号源"));
+  if (dup || !Referral::tightness(h, dept, day, slot)) return;
 
-  // 扩展要求第 3 条：推荐科室时参考评分 —— 这里把这位医生的评分直接摆出来，
-  // 患者在「症状匹配」之外还能看到「大家对这个医生评价如何」。
-  char rankText[64];
-  Rating::text(h.doctors[doctor], rankText, sizeof(rankText));
-  info += QStringLiteral("患者评分：<b>%1</b><br>").arg(QString::fromUtf8(rankText));
-
-  info += QStringLiteral("选中时段：<b>%1</b><br>").arg(timeText(st.day, st.slot));
-  if (ss == SLOT_NONE || ss == SLOT_STOPPED) {
-    info += QStringLiteral("<span style='color:#b04a4a;'>%1</span>").arg(stateText);
-    bookBtn_->setEnabled(false);
-  } else {
-    info += QStringLiteral("当前余号：<b>%1 / %2</b><br>状态：%3")
-                .arg(h.remaining(doctor, st.day, st.slot))
-                .arg(h.slot(doctor, st.day, st.slot).quota)
-                .arg(stateText);
-    bookBtn_->setEnabled(ss != SLOT_FULL);
-    if (ss == SLOT_FULL) info += QStringLiteral("<br><span style='color:#b04a4a;'>号已满，无法预约</span>");
+  int depts[3];
+  const int total = Referral::recommend(h, dept, day, slot, depts, 3);
+  referral_->setText(total ? QStringLiteral("该时段号源紧张    ·    以下科室有相同的关联症状，请核对科室后再预约")
+                           : QStringLiteral("该时段暂无可推荐的相近科室，请尝试其他时段。"));
+  referral_->show();
+  for (int i = 0; i < total; ++i) {
+    const int target = depts[i];
+    int best;
+    if (!DoctorRank::rank(h, target, day, slot, &best, 1)) continue;
+    setOption(referrals_[i], best, day, slot,
+        QStringLiteral("%1  ·  %2\n相似度 %3%    全科余 %4 号")
+        .arg(deptName(h, target), doctorName(h, best)).arg(Referral::similarity(h, dept, target))
+        .arg(Referral::freeSlots(h, target, day, slot)));
   }
-
-  // ---- 扩展要求第 3 条：推荐医生时参考评分 ----
-  // 综合分 = 评分 50% + 职称 30% + 该时段余号 20%（见 DoctorRank::score）
-  {
-    int ranked[4];
-    const int n = DoctorRank::rank(h, h.doctors[doctor].dept, st.day, st.slot, ranked, 4);
-    if (n > 0) {
-      info += QStringLiteral("<hr><b>该时段推荐医生</b>（评分+职称+余号综合）<br>");
-      for (int i = 0; i < n; ++i) {
-        const int doc = ranked[i];
-        char recRank[64];  // 别叫 rankText：外层已经有一个同名变量
-        Rating::text(h.doctors[doc], recRank, sizeof(recRank));
-        info += QStringLiteral("%1. %2 %3（%4 · %5）综合分 %6<br>")
-                    .arg(i + 1)
-                    .arg(QString::fromUtf8(h.doctors[doc].name),
-                         QString::fromUtf8(h.doctors[doc].title), QString::fromUtf8(recRank),
-                         roomName(h, h.doctors[doc].room))
-                    .arg(DoctorRank::score(h, doc, st.day, st.slot));
-      }
-    }
-  }
-
-  // ---- 扩展要求第 4 条：科室号源紧张时推荐相近科室 ----
-  // 只在这个科室该时段没号（已满 / 全部停诊）时提示，否则没必要打扰患者。
-  const int dept = h.doctors[doctor].dept;
-  if (Referral::tightness(h, dept, st.day, st.slot) == 2) {
-    int rec[4];
-    const int nrec = Referral::recommend(h, dept, st.day, st.slot, rec, 4);
-    info += QStringLiteral("<hr><span style='color:#d8b050;'><b>%1 的号源已满</b></span><br>")
-                .arg(deptName(h, dept));
-    if (nrec == 0) {
-      info += QStringLiteral("该时段没有其它科室还有号，建议换一个时段。");
-    } else {
-      info += QStringLiteral("相近科室（按症状重叠度）：<br>");
-      for (int i = 0; i < nrec; ++i) {
-        const int freeCount = Referral::freeSlots(h, rec[i], st.day, st.slot);
-        info += QStringLiteral("· %1（相似度 %2%%，余号 %3）<br>")
-                    .arg(deptName(h, rec[i]))
-                    .arg(Referral::similarity(h, dept, rec[i]))
-                    .arg(freeCount);
-      }
-      info += QStringLiteral("<span style='color:#8a9199;'>换到相近科室：在「科室」下拉框里改选即可</span>");
-    }
-  }
-  slotInfo_->setText(info);
 }
 
 }  // namespace qt
