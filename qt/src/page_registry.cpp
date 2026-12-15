@@ -17,6 +17,7 @@
 #include <QVBoxLayout>
 
 #include "qt_common.h"
+#include "qt_app.h"
 #include "service_extra.h"
 
 namespace qt {
@@ -26,8 +27,12 @@ RegistryPage::RegistryPage(QWidget* parent) : PageBase(parent) {
 
   root->addWidget(makePageTitle(QStringLiteral("人员管理")));
   root->addWidget(makeHint(QStringLiteral(
-      "登记新患者与新医生。登记会同时写进内存表与 data\\*.txt，"
-      "所以删掉 state.bin 重新装载时人还在。新医生默认不排班，排班请到「排班展示」处理。")));
+      "登记成功后会保存到人员文件。选择医生后可直接排班，新医生需要排班才能被预约。")));
+  search_ = new QLineEdit(this);
+  search_->setPlaceholderText(QStringLiteral("查找编号、姓名、联系电话、科室或擅长领域"));
+  search_->setClearButtonEnabled(true);
+  root->addWidget(search_);
+  connect(search_, &QLineEdit::textChanged, this, &RegistryPage::applyFilter);
 
   auto* body = new QHBoxLayout();
 
@@ -60,7 +65,24 @@ RegistryPage::RegistryPage(QWidget* parent) : PageBase(parent) {
   doctorTable_->setColumnWidth(3, 110);
   docLayout->addWidget(doctorTable_, 1);
   auto* docBtn = new QPushButton(QStringLiteral("新增医生"), docBox);
-  docLayout->addWidget(docBtn);
+  auto* schedule = new QPushButton(QStringLiteral("为选中医生排班"), docBox);
+  auto* actions = new QHBoxLayout();
+  actions->addWidget(docBtn);
+  actions->addWidget(schedule);
+  docLayout->addLayout(actions);
+  schedule->setEnabled(false);
+  auto toggle = [this, schedule]() {
+    const int row = doctorTable_->currentRow();
+    schedule->setEnabled(row >= 0 && !doctorTable_->isRowHidden(row));
+  };
+  connect(doctorTable_, &QTableWidget::currentCellChanged, this, toggle);
+  connect(search_, &QLineEdit::textChanged, this, toggle);
+  connect(schedule, &QPushButton::clicked, this, [this]() {
+    const int row = doctorTable_->currentRow();
+    if (row < 0 || row >= db().doctors.size() || doctorTable_->isRowHidden(row)) return;
+    state().scheduleDoctor = row;
+    if (auto* w = qobject_cast<MainWindow*>(window())) w->switchPage(PAGE_SCHEDULE);
+  });
   body->addWidget(docBox, 2);
 
   root->addLayout(body, 1);
@@ -72,6 +94,21 @@ RegistryPage::RegistryPage(QWidget* parent) : PageBase(parent) {
 void RegistryPage::refreshPage() {
   fillPatients();
   fillDoctors();
+  applyFilter();
+}
+
+void RegistryPage::applyFilter() {
+  const QString query = search_->text().trimmed();
+  for (auto* table : {patientTable_, doctorTable_}) {
+    for (int row = 0; row < table->rowCount(); ++row) {
+      bool found = query.isEmpty();
+      for (int col = 0; !found && col < table->columnCount(); ++col) {
+        auto* cell = table->item(row, col);
+        if (cell && cell->text().contains(query, Qt::CaseInsensitive)) found = true;
+      }
+      table->setRowHidden(row, !found);
+    }
+  }
 }
 
 void RegistryPage::fillPatients() {
@@ -121,20 +158,26 @@ void RegistryPage::onAddPatient() {
   form->addRow(box);
   connect(box, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
   connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-  if (dlg.exec() != QDialog::Accepted) return;
+  auto* error = makeHint(QString());
+  error->setStyleSheet(QStringLiteral("color:#ffaaaa;"));
+  form->insertRow(form->rowCount() - 1, error);
+  while (dlg.exec() == QDialog::Accepted) {
+    const QByteArray code = codeEdit->text().trimmed().toUtf8();
+    const QByteArray name = nameEdit->text().trimmed().toUtf8();
+    const QByteArray phone = phoneEdit->text().trimmed().toUtf8();
 
-  const QByteArray code = codeEdit->text().trimmed().toUtf8();
-  const QByteArray name = nameEdit->text().trimmed().toUtf8();
-  const QByteArray phone = phoneEdit->text().trimmed().toUtf8();
-
-  const int r = Registry::addPatient(h, state().dataDir, code.constData(), name.constData(),
-                                     phone.constData());
-  if (r == Registry::REG_OK) {
-    notifier().ok(QStringLiteral("已登记患者 %1 %2")
-                      .arg(codeEdit->text().trimmed(), nameEdit->text().trimmed()));
-    fillPatients();
-  } else {
-    notifier().error(QStringLiteral("登记失败：%1").arg(QString::fromUtf8(Registry::resultText(r))));
+    const int r = Registry::addPatient(h, state().dataDir, code.constData(), name.constData(),
+                                       phone.constData());
+    if (r == Registry::REG_OK) {
+      notifier().ok(QStringLiteral("已登记患者 %1 %2")
+                        .arg(codeEdit->text().trimmed(), nameEdit->text().trimmed()));
+      search_->clear();
+      fillPatients();
+      patientTable_->selectRow(h.findPatient(code.constData()));
+      patientTable_->scrollToItem(patientTable_->currentItem());
+      return;
+    }
+    error->setText(QString::fromUtf8(Registry::resultText(r)));
   }
 }
 
@@ -180,28 +223,34 @@ void RegistryPage::onAddDoctor() {
   form->addRow(box);
   connect(box, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
   connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-  if (dlg.exec() != QDialog::Accepted) return;
+  auto* error = makeHint(QString());
+  error->setStyleSheet(QStringLiteral("color:#ffaaaa;"));
+  form->insertRow(form->rowCount() - 1, error);
+  while (dlg.exec() == QDialog::Accepted) {
+    const QByteArray code = codeEdit->text().trimmed().toUtf8();
+    const QByteArray name = nameEdit->text().trimmed().toUtf8();
+    const QByteArray dept = deptCombo->currentText().toUtf8();
+    const QByteArray title = titleCombo->currentText().toUtf8();
+    const QByteArray skill = skillEdit->text().trimmed().toUtf8();
+    // 房间传的是编号（"RA101"），不是下标 —— 业务层按编号查，跨进程也稳定
+    const int roomIdx = roomCombo->currentData().toInt();
+    QByteArray roomCode;
+    if (roomIdx >= 0 && roomIdx < h.rooms.size()) roomCode = QByteArray(h.rooms[roomIdx].code);
 
-  const QByteArray code = codeEdit->text().trimmed().toUtf8();
-  const QByteArray name = nameEdit->text().trimmed().toUtf8();
-  const QByteArray dept = deptCombo->currentText().toUtf8();
-  const QByteArray title = titleCombo->currentText().toUtf8();
-  const QByteArray skill = skillEdit->text().trimmed().toUtf8();
-  // 房间传的是编号（"RA101"），不是下标 —— 业务层按编号查，跨进程也稳定
-  const int roomIdx = roomCombo->currentData().toInt();
-  QByteArray roomCode;
-  if (roomIdx >= 0 && roomIdx < h.rooms.size()) roomCode = QByteArray(h.rooms[roomIdx].code);
-
-  const int r = Registry::addDoctor(h, state().dataDir, code.constData(), name.constData(),
-                                    dept.constData(), title.constData(), skill.constData(),
-                                    roomCode.constData());
-  if (r == Registry::REG_OK) {
-    notifier().ok(QStringLiteral("已登记医生 %1 %2（%3 · %4）")
-                      .arg(codeEdit->text().trimmed(), nameEdit->text().trimmed(),
-                           deptCombo->currentText(), titleCombo->currentText()));
-    fillDoctors();
-  } else {
-    notifier().error(QStringLiteral("登记失败：%1").arg(QString::fromUtf8(Registry::resultText(r))));
+    const int r = Registry::addDoctor(h, state().dataDir, code.constData(), name.constData(),
+                                      dept.constData(), title.constData(), skill.constData(),
+                                      roomCode.constData());
+    if (r == Registry::REG_OK) {
+      notifier().ok(QStringLiteral("已登记医生 %1 %2（%3 · %4）")
+                        .arg(codeEdit->text().trimmed(), nameEdit->text().trimmed(),
+                             deptCombo->currentText(), titleCombo->currentText()));
+      search_->clear();
+      fillDoctors();
+      doctorTable_->selectRow(h.findDoctor(code.constData()));
+      doctorTable_->scrollToItem(doctorTable_->currentItem());
+      return;
+    }
+    error->setText(QString::fromUtf8(Registry::resultText(r)));
   }
 }
 

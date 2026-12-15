@@ -17,6 +17,7 @@
 #include "qt_widgets.h"
 
 class QTableWidget;
+class QLineEdit;
 
 namespace qt {
 
@@ -32,6 +33,8 @@ class RegistryPage : public PageBase {
   void onAddDoctor();
 
  private:
+  void applyFilter();
+  QLineEdit* search_ = nullptr;
   void fillPatients();
   void fillDoctors();
 

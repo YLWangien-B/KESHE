@@ -86,10 +86,12 @@ void FloorPlanView::rebuild() {
   for (int floor = 0; floor < kMaxFloor; ++floor) {
     // 取这一层的房间，按路网节点号排序 —— 节点号就是房间在走廊上的位置
     QVector<int> idx;
-    for (int i = 0; i < h.rooms.size(); ++i)
-      if (h.rooms[i].floor == floor) idx.append(i);
-    std::sort(idx.begin(), idx.end(),
-              [&h](int a, int b) { return h.rooms[a].node < h.rooms[b].node; });
+    for (int i = 0; i < h.rooms.size(); ++i) {
+      if (h.rooms[i].floor != floor) continue;
+      int pos = static_cast<int>(idx.size());
+      while (pos > 0 && h.rooms[idx[pos - 1]].node > h.rooms[i].node) --pos;
+      idx.insert(pos, i);
+    }
     if (idx.isEmpty()) continue;
 
     const qreal y = floor * (kBoxH + kRowGap + 40.0);

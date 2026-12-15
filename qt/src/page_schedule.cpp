@@ -132,6 +132,13 @@ SchedulePage::SchedulePage(QWidget* parent) : PageBase(parent) {
 void SchedulePage::refreshPage() {
   rebuildDoctorCombos();
   rebuildDeptCombo();
+  if (state().scheduleDoctor >= 0) {
+    QSignalBlocker mode(modeCombo_), doctor(doctorCombo_);
+    modeCombo_->setCurrentIndex(0);
+    doctorCombo_->setCurrentIndex(state().scheduleDoctor);
+    state().scheduleDoctor = -1;
+    selDoctor_ = -1;
+  }
   onModeChanged(modeCombo_->currentIndex());
 }
 

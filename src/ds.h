@@ -136,6 +136,7 @@ class HashMap {
   }
 
   int size() const { return nodeCount_; }
+  static constexpr int capacity() { return kMaxNodes; }
 
   // 插入或覆盖；成功返回 true，结点池满返回 false
   bool put(const char* key, int value) {

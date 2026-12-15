@@ -905,6 +905,9 @@ enum Result {
   REG_EMPTY = -3,      // 必填项为空
   REG_BAD_DEPT = -4,   // 科室不存在
   REG_BAD_ROOM = -5,   // 房间不存在
+  REG_BAD_FIELD = -7,
+  REG_TOO_LONG = -8,
+  REG_IO = -9,
   REG_BAD_TITLE = -6,  // 职称不在允许范围内
 };
 
@@ -917,32 +920,50 @@ inline const char* resultText(int r) {
     case REG_EMPTY: return "编号、姓名等必填项不能为空";
     case REG_BAD_DEPT: return "科室不存在";
     case REG_BAD_ROOM: return "房间不存在";
+    case REG_BAD_FIELD: return "编号不能含空格或以 # 开头，字段中不能出现 |、换行或制表符";
+    case REG_TOO_LONG: return "请缩短输入（UTF-8 字节上限：编号 7，姓名和电话 15，擅长领域 47）";
+    case REG_IO: return "未能保存登记，请检查人员文件是否存在、可写且磁盘有可用空间";
     case REG_BAD_TITLE: return "职称必须是：主任医师 / 副主任医师 / 主治医师 / 住院医师";
     default: return "未知错误";
   }
 }
 
-// 追加一行到数据文件。dataDir 形如 "data"。
-// 返回 true 表示写成功 —— 写失败只影响「下次重新装载」，
-// 当前运行期仍然可用，所以调用方给个提示即可，不必回滚。
+inline int validateFields(const char* code, const char* name, const char* extra, size_t maxExtra) {
+  if (!code || !*code || !name || !*name || std::strspn(name, " \t") == std::strlen(name))
+    return REG_EMPTY;
+  if (*code == '#' || std::strpbrk(code, " |\t\r\n") || std::strpbrk(name, "|\t\r\n") ||
+      (extra && std::strpbrk(extra, "|\t\r\n"))) return REG_BAD_FIELD;
+  if (std::strlen(code) >= sizeof(Patient::code) || std::strlen(name) >= sizeof(Patient::name) ||
+      (extra && std::strlen(extra) >= maxExtra)) return REG_TOO_LONG;
+  return REG_OK;
+}
+
+// 登记必须写回已经存在的人员表。没有行尾换行的旧表也要单独起一行。
 inline bool appendLineToFile(const char* dataDir, const char* fileName, const char* line) {
+  if (!dataDir || !*dataDir) return false;
   char path[512];
-  std::snprintf(path, sizeof(path), "%s/%s", dataDir, fileName);
-  std::FILE* f = std::fopen(path, "ab");  // 追加，二进制避免多写字
-  if (f == nullptr) return false;
-  std::fputs(line, f);
-  std::fputc('\n', f);
-  std::fclose(f);
-  return true;
+  const int n = std::snprintf(path, sizeof(path), "%s/%s", dataDir, fileName);
+  if (n < 0 || n >= static_cast<int>(sizeof(path))) return false;
+  std::FILE* f = std::fopen(path, "r+b");
+  if (!f) return false;
+  bool ok = std::fseek(f, 0, SEEK_END) == 0;
+  const long size = ok ? std::ftell(f) : -1;
+  ok = size >= 0;
+  bool newline = false;
+  if (size > 0) {
+    const int last = std::fseek(f, -1, SEEK_END) == 0 ? std::fgetc(f) : EOF;
+    ok = last != EOF && std::fseek(f, 0, SEEK_END) == 0;
+    newline = last != '\n';
+  }
+  ok = ok && std::fprintf(f, "%s%s\n", newline ? "\n" : "", line) >= 0 && std::fflush(f) == 0;
+  return std::fclose(f) == 0 && ok;
 }
 
 // 登记患者。phone 允许为空（医院不强制留电话）。
 inline int addPatient(Hospital& h, const char* dataDir, const char* code, const char* name,
                       const char* phone) {
-  if (code == nullptr || code[0] == '\0' || name == nullptr || name[0] == '\0')
-    return REG_EMPTY;
-  if (std::strlen(code) >= sizeof(Patient::code)) return REG_EMPTY;
-  if (std::strlen(name) >= sizeof(Patient::name)) return REG_EMPTY;
+  const int valid = validateFields(code, name, phone, sizeof(Patient::phone));
+  if (valid != REG_OK) return valid;
 
   shared::Lock lock;
 
@@ -954,13 +975,11 @@ inline int addPatient(Hospital& h, const char* dataDir, const char* code, const 
   std::snprintf(p.name, sizeof(p.name), "%s", name);
   std::snprintf(p.phone, sizeof(p.phone), "%s", phone != nullptr ? phone : "");
 
-  if (h.patients.push(p) < 0) return REG_FULL;
-  // 编号 -> 下标的索引必须一起维护，否则装完数据就查不到了
-  h.patientIndex.put(h.patients[h.patients.size() - 1].code, h.patients.size() - 1);
-
   char line[128];
   std::snprintf(line, sizeof(line), "%s|%s|%s", p.code, p.name, p.phone);
-  appendLineToFile(dataDir, "patients.txt", line);
+  if (!appendLineToFile(dataDir, "patients.txt", line)) return REG_IO;
+  const int idx = h.patients.push(p);  // 仍持有锁，容量已检查
+  h.patientIndex.put(h.patients[idx].code, idx);
 
   shared::logOp(shared::OP_ADD_PATIENT, h.patients.size() - 1, -1, 0);
   shared::bump();
@@ -972,11 +991,8 @@ inline int addPatient(Hospital& h, const char* dataDir, const char* code, const 
 inline int addDoctor(Hospital& h, const char* dataDir, const char* code, const char* name,
                      const char* deptName, const char* title, const char* skill,
                      const char* roomCode) {
-  if (code == nullptr || code[0] == '\0' || name == nullptr || name[0] == '\0')
-    return REG_EMPTY;
-  if (std::strlen(code) >= sizeof(Doctor::code)) return REG_EMPTY;
-  if (std::strlen(name) >= sizeof(Doctor::name)) return REG_EMPTY;
-  if (skill != nullptr && std::strlen(skill) >= sizeof(Doctor::skill)) return REG_EMPTY;
+  const int valid = validateFields(code, name, skill, sizeof(Doctor::skill));
+  if (valid != REG_OK) return valid;
 
   shared::Lock lock;
 
@@ -1010,14 +1026,13 @@ inline int addDoctor(Hospital& h, const char* dataDir, const char* code, const c
   d.rankCount = 0;
   d.schedule.clear();  // 新医生默认不排班，由排班页/排班数据决定
 
-  if (h.doctors.push(d) < 0) return REG_FULL;
-  h.doctorIndex.put(h.doctors[h.doctors.size() - 1].code, h.doctors.size() - 1);
-
   char line[256];
   std::snprintf(line, sizeof(line), "%s|%s|%s|%s|%s|%s", d.code, d.name,
                 h.depts[dept].code, d.title, d.skill,
                 room >= 0 ? h.rooms[room].code : "");
-  appendLineToFile(dataDir, "doctors.txt", line);
+  if (!appendLineToFile(dataDir, "doctors.txt", line)) return REG_IO;
+  const int idx = h.doctors.push(d);
+  h.doctorIndex.put(h.doctors[idx].code, idx);
 
   shared::logOp(shared::OP_ADD_DOCTOR, -1, h.doctors.size() - 1, 0);
   shared::bump();

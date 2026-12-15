@@ -10,6 +10,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QTableWidget>
+#include <QTabWidget>
 #include <QVBoxLayout>
 
 #include <QDateTime>
@@ -42,30 +43,27 @@ AboutPage::AboutPage(QWidget* parent) : PageBase(parent) {
   auto* layout = new QVBoxLayout(this);
 
   layout->addWidget(makePageTitle(QStringLiteral("数据总览")));
-  layout->addWidget(makeHint(QStringLiteral(
-      "下面所有数字都是程序运行期从当前实例读出来的：容量取自各结构的 capacity()，"
-      "占用字节取自 sizeof。数据结构层与业务层与字符界面完全相同，"
-      "换界面不改业务。")));
-
   summary_ = new QLabel(this);
   summary_->setWordWrap(true);
   layout->addWidget(summary_);
+  auto* tabs = new QTabWidget(this);
 
   // ---- 数据结构占用 ----
   auto* box1 = new QGroupBox(QStringLiteral("六种数据结构（自行实现，未使用任何容器类库）"), this);
   auto* v1 = new QVBoxLayout(box1);
   structTable_ = new QTableWidget(box1);
-  setupReadOnlyTable(structTable_, 9, 4,
+  setupReadOnlyTable(structTable_, 11, 4,
                      {QStringLiteral("类型"), QStringLiteral("用途"),
                       QStringLiteral("已装 / 容量"), QStringLiteral("sizeof（字节）")},
                      false);
   // 190 才放得下 SeqList&lt;Department,16&gt; 这种最长的类型名（原来 150 会被截断）
-  structTable_->setColumnWidth(0, 190);
+  structTable_->setColumnWidth(0, 225);
   structTable_->setColumnWidth(1, 260);
   structTable_->setColumnWidth(2, 120);
   structTable_->setColumnWidth(3, 130);
   v1->addWidget(structTable_);
-  layout->addWidget(box1, 2);
+  structTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+  tabs->addTab(box1, QStringLiteral("结构与容量"));
 
   // ---- 实体记录 ----
   auto* box2 = new QGroupBox(QStringLiteral("实体记录（全部是定长记录，只存数据不存指针）"), this);
@@ -79,7 +77,8 @@ AboutPage::AboutPage(QWidget* parent) : PageBase(parent) {
   entityTable_->setColumnWidth(1, 300);
   entityTable_->setColumnWidth(2, 130);
   v2->addWidget(entityTable_);
-  layout->addWidget(box2, 2);
+  entityTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+  tabs->addTab(box2, QStringLiteral("记录字段"));
 
   // ---------------- 健壮性：一致性自检（自选功能）----------------
   auto* box3 = new QGroupBox(QStringLiteral("数据一致性自检"), this);
@@ -113,7 +112,8 @@ AboutPage::AboutPage(QWidget* parent) : PageBase(parent) {
   opsTable_->setColumnWidth(3, 160);
   opsTable_->setColumnWidth(4, 160);
   v4->addWidget(opsTable_);
-  layout->addWidget(box4, 2);
+  tabs->addTab(box4, QStringLiteral("操作审计"));
+  layout->addWidget(tabs, 1);
 
   connect(recheck, &QPushButton::clicked, this, &AboutPage::onRecheck);
   connect(repair, &QPushButton::clicked, this, &AboutPage::onRepair);
@@ -142,8 +142,7 @@ void AboutPage::fillHealth() {
                 .arg(r.nearCapacity);
   }
   if (!shared::isOpen()) {
-    html += QStringLiteral("<br><span style='color:#8a9199;'>当前是单进程模式（没传 --shared）；"
-                           "共享模式下这项自检更有意义 —— 它能发现两个程序并发写入留下的问题。</span>");
+    html += QStringLiteral("<br>当前处于单进程模式，审计日志仅在共享模式下记录。");
   }
   healthLabel_->setText(html);
 }
@@ -158,16 +157,14 @@ void AboutPage::fillOps() {
   }
   Hospital& h = db();
 
-  // 收集所有有效记录（seq != 0），按序号从大到小
-  QVector<const shared::OpEntry*> list;
-  for (int i = 0; i < shared::kOpLogSize; ++i)
-    if (ops[i].seq != 0) list.append(&ops[i]);
-  std::sort(list.begin(), list.end(),
-            [](const shared::OpEntry* a, const shared::OpEntry* b) { return a->seq > b->seq; });
-
-  opsTable_->setRowCount(list.size());
-  for (int r = 0; r < list.size(); ++r) {
-    const shared::OpEntry* e = list[r];
+  // 下标是序号对环长度取余，找到最近一条即可沿环倒序读，无需排序。
+  int newest = 0;
+  for (int i = 1; i < shared::kOpLogSize; ++i)
+    if (ops[i].seq > ops[newest].seq) newest = i;
+  const int count = shared::opFillCount();
+  opsTable_->setRowCount(count);
+  for (int r = 0; r < count; ++r) {
+    const shared::OpEntry* e = &ops[(newest - r + shared::kOpLogSize) % shared::kOpLogSize];
     // 时间戳只到秒，用 QDateTime 转成可读字符串
     const QDateTime dt = QDateTime::fromSecsSinceEpoch(static_cast<qint64>(e->time));
     const QStringList cells = {
@@ -191,6 +188,10 @@ void AboutPage::onRepair() {
   const Health::Report before = Health::check(db());
   if (before.ok()) {
     notifier().info(QStringLiteral("数据本来就是一致的，不需要修复"));
+    return;
+  }
+  if (!before.slotUnder) {
+    notifier().warn(QStringLiteral("检测到的问题不能自动修复，请按自检结果核对原记录"));
     return;
   }
   if (QMessageBox::question(
@@ -225,6 +226,7 @@ void AboutPage::onRecheck() {
 }
 
 void AboutPage::refreshPage() {
+  shared::Lock lock;
   Hospital& h = db();
   fillHealth();
   fillOps();
@@ -236,12 +238,18 @@ void AboutPage::refreshPage() {
                         .arg(total)
                         .arg(total / 1024));
 
+  int assigned = 0;
+  for (int i = 0; i < h.doctors.size(); ++i)
+    for (int d = 0; d < kMaxDay; ++d)
+      for (int s = 0; s < kMaxSlot; ++s)
+        if (h.hasSchedule(i, d, s)) ++assigned;
   const QStringList structs = {
       QStringLiteral("SeqList<Department,16>"), QStringLiteral("SeqList<Doctor,64>"),
       QStringLiteral("SeqList<Patient,128>"),    QStringLiteral("SeqList<Booking,256>"),
       QStringLiteral("SeqList<Room,64>"),
       QStringLiteral("BipartiteGraph"),               QStringLiteral("RingQueue<Waiting,64>"),
       QStringLiteral("WeightedGraph"),                QStringLiteral("HashMap × 4"),
+      QStringLiteral("ScheduleTable × 医生数"), QStringLiteral("RingQueue<BookingNotice>"),
   };
   const QStringList uses = {
       QStringLiteral("科室表"),
@@ -253,6 +261,7 @@ void AboutPage::refreshPage() {
       QStringLiteral("候诊队列（环形队列）"),
       QStringLiteral("就诊路网（邻接矩阵 + Floyd 预计算）"),
       QStringLiteral("编号 → 下标的四个索引"),
+      QStringLiteral("已排班 / 全部时段（含预留时段）"), QStringLiteral("预约变更提醒（环形覆盖）"),
   };
   const QList<QPair<int, int>> usedCap = {
       {h.depts.size(), kMaxDept},
@@ -263,7 +272,9 @@ void AboutPage::refreshPage() {
       {h.symptomGraph.symptomCount(), BipartiteGraph::kMaxSymptoms},
       {h.waiting.size(), kMaxWaiting},
       {h.road.nodeCount(), WeightedGraph::kMaxNodes},
-      {h.depts.size() + h.doctors.size() + h.patients.size() + h.rooms.size(), 1024},
+      {h.deptIndex.size() + h.doctorIndex.size() + h.patientIndex.size() + h.roomIndex.size(), 4 * HashMap::capacity()},
+      {assigned, h.doctors.size() * kMaxDay * kMaxSlot},
+      {h.visits.notices.size(), h.visits.notices.capacity()},
   };
   const QList<long long> sizes = {
       static_cast<long long>(sizeof(SeqList<Department, kMaxDept>)),
@@ -275,6 +286,8 @@ void AboutPage::refreshPage() {
       static_cast<long long>(sizeof(RingQueue<Waiting, kMaxWaiting>)),
       static_cast<long long>(sizeof(WeightedGraph)),
       static_cast<long long>(sizeof(HashMap)) * 4,
+      static_cast<long long>(sizeof(Doctor::schedule)) * h.doctors.size(),
+      static_cast<long long>(sizeof(h.visits.notices)),
   };
   for (int i = 0; i < structs.size(); ++i)
     addRow(structTable_, i, structs[i], uses[i], usedCap[i].first, usedCap[i].second, sizes[i]);

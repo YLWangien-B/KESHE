@@ -1,4 +1,6 @@
-// 业务回归只装载 _test/data，所有变更都在本进程内完成。
+// 数据源只读 _test/data，登记写入只使用 build 下新建的独立目录。
+#define NOMINMAX
+#include <windows.h>
 #include <cstdio>
 #include <cstring>
 #include "load.h"
@@ -130,6 +132,46 @@ int main() {
   CHECK(Health::check(h).slotUnder == 1 && Health::repair(h) == 1 && h.slot(x, 0, 0).booked == 2);
   h.slot(x, 0, 0).booked = 16;
   CHECK(!Health::check(h).ok() && Health::check(h).overQuota == 1);
+  CHECK(load());
+  using namespace Registry;
+  CHECK(addPatient(h, "", "P13", "甲", "") == REG_IO);
+  CHECK(addPatient(h, "", "P13", "甲|乙", "") == REG_BAD_FIELD);
+  CHECK(addPatient(h, "", "#P13", "甲", "") == REG_BAD_FIELD);
+  CHECK(addPatient(h, "", "P13", "甲", "1234567890123456") == REG_TOO_LONG);
+  CHECK(addPatient(h, "", "P1", "甲", "") == REG_DUP_CODE);
+  CHECK(addDoctor(h, "", "D37", "乙", h.depts[0].name, "主治医师", "a\nb", "") == REG_BAD_FIELD);
+  CHECK(addDoctor(h, "", "D37", "乙", h.depts[0].name, "主治医师", "", "") == REG_IO);
+  CHECK(h.patients.size() == 12 && h.doctors.size() == 36 && h.findPatient("P13") < 0);
+  char dir[120], path[192], seed[192];
+  std::snprintf(dir, sizeof(dir), "build/test-%lu-%llu", GetCurrentProcessId(), GetTickCount64());
+  CHECK(CreateDirectoryA(dir, nullptr));
+  const char* files[] = {"patients", "doctors", "schedules", "symptoms", "depts", "layout"};
+  for (const char* file : files) {
+    std::snprintf(seed, sizeof(seed), "_test/data/%s.txt", file);
+    std::snprintf(path, sizeof(path), "%s/%s.txt", dir, file);
+    CHECK(CopyFileA(seed, path, TRUE));
+  }
+  std::snprintf(path, sizeof(path), "%s/patients.txt", dir);
+  auto* file = std::fopen(path, "wb");
+  CHECK(file != nullptr);
+  CHECK(std::fputs("P1|测试|", file) >= 0 && std::fclose(file) == 0);
+  CHECK(Loader::loadAll(h, dir) && !Loader::errorCount());
+  CHECK(addPatient(h, dir, "P13", "重名", "") == REG_OK);
+  CHECK(addPatient(h, dir, "P13", "重名", "") == REG_DUP_CODE);
+  CHECK(addDoctor(h, dir, "D37", "乙", h.depts[0].name, "主治医师", "", "") == REG_OK);
+  CHECK(Loader::loadAll(h, dir) && !Loader::errorCount());
+  CHECK(h.patients.size() == 2 && h.findPatient("P13") == 1 && h.findDoctor("D37") == 36);
+  CHECK(h.doctors[36].room == -1 && !h.hasSchedule(36, 0, 0));
+  CHECK(appendLineToFile(dir, "schedules.txt", "D37|bad|0|10"));
+  CHECK(appendLineToFile(dir, "schedules.txt", "D37|0|0|10junk"));
+  CHECK(appendLineToFile(dir, "patients.txt", "P13|重复|"));
+  CHECK(Loader::loadAll(h, dir) && Loader::errorCount() == 3);
+  CHECK(h.patients.size() == 2 && !h.hasSchedule(36, 0, 0));
+  for (const char* name : files) {
+    std::snprintf(path, sizeof(path), "%s/%s.txt", dir, name);
+    CHECK(DeleteFileA(path));
+  }
+  CHECK(RemoveDirectoryA(dir));
   std::printf("[PASS] %d checks\n", checks);
   return 0;
 }

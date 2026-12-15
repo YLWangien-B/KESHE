@@ -71,6 +71,7 @@ struct QtState {
 
   // 跨页跳转意图：排班页点了某个格子 -> 预约页带着医生/日期/时段打开
   // 导诊页「去预约」传过来的目标科室（-1 表示没有），预约页 refreshPage 时消费掉
+  int scheduleDoctor = -1;  // 人员管理 → 定位到这位医生的排班
   int jumpDept = -1;
   int jumpBooking = -1;  // 首页 / 提醒选中的具体凭证
   bool jumpToRoom = false;

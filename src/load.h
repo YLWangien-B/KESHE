@@ -121,6 +121,17 @@ class Loader {
     return n;
   }
 
+  static int nonNegative(const char* s, int max) {
+    if (!*s) return -1;
+    int value = 0;
+    for (; *s; ++s) {
+      if (*s < '0' || *s > '9') return -1;
+      value = value * 10 + (*s - '0');
+      if (value > max) return -1;
+    }
+    return value;
+  }
+
   // 从一个逗号分隔的整数串里取下 n 个整数
   static int parseInts(const char* s, int* out, int cap) {
     int n = 0;
@@ -248,9 +259,12 @@ static bool loadDoctors() {
     char line[512];
     while (nextLine(line, sizeof(line))) {
       if (!ensureRoom("doctors.txt", "医生表", !h.doctors.full())) break;
-      char fields[6][64];
-      if (split(line, fields, 6) < 6) {
-        warn("doctors.txt", "字段不足：", line);
+      char fields[7][64];
+      if (split(line, fields, 7) != 6 || !*fields[0] || !*fields[1] ||
+          std::strlen(fields[0]) >= sizeof(Doctor::code) || std::strlen(fields[1]) >= sizeof(Doctor::name) ||
+          std::strlen(fields[3]) >= sizeof(Doctor::title) || std::strlen(fields[4]) >= sizeof(Doctor::skill) ||
+          std::strlen(fields[5]) >= sizeof(Room::code) || h.findDoctor(fields[0]) >= 0) {
+        warn("doctors.txt", "字段非法或编号重复：", line);
         continue;
       }
       Doctor d;
@@ -285,22 +299,22 @@ static bool loadDoctors() {
     if (!openFile("schedules.txt")) return false;
     char line[256];
     while (nextLine(line, sizeof(line))) {
-      char fields[4][64];
-      if (split(line, fields, 4) < 4) {
+      char fields[5][64];
+      if (split(line, fields, 5) != 4) {
         warn("schedules.txt", "字段不足：", line);
         continue;
       }
       const int doctor = h.findDoctor(fields[0]);
-      const int day = std::atoi(fields[1]);
-      const int slot = std::atoi(fields[2]);
-      const int quota = std::atoi(fields[3]);
+      const int day = nonNegative(fields[1], kMaxDay - 1);
+      const int slot = nonNegative(fields[2], 1);
+      const int quota = nonNegative(fields[3], kMaxBook);
       if (doctor < 0 || !ScheduleTable<kMaxDay, kMaxSlot>::validDay(day) ||
           !ScheduleTable<kMaxDay, kMaxSlot>::validSlot(slot)) {
         warn("schedules.txt", "医生或日期时段非法：", line);
         continue;
       }
-      if (quota < 0) {
-        warn("schedules.txt", "最大接诊数不能为负：", line);
+      if (quota <= 0) {
+        warn("schedules.txt", "最大接诊数必须为正整数且不超过预约容量：", line);
         continue;
       }
       if (h.hasSchedule(doctor, day, slot)) {
@@ -325,9 +339,11 @@ static bool loadDoctors() {
     char line[256];
     while (nextLine(line, sizeof(line))) {
       if (!ensureRoom("patients.txt", "患者表", !h.patients.full())) break;
-      char fields[3][64];
-      if (split(line, fields, 3) < 3) {
-        warn("patients.txt", "字段不足：", line);
+      char fields[4][64];
+      if (split(line, fields, 4) != 3 || !*fields[0] || !*fields[1] ||
+          std::strlen(fields[0]) >= sizeof(Patient::code) || std::strlen(fields[1]) >= sizeof(Patient::name) ||
+          std::strlen(fields[2]) >= sizeof(Patient::phone) || h.findPatient(fields[0]) >= 0) {
+        warn("patients.txt", "字段非法或编号重复：", line);
         continue;
       }
       Patient p;
