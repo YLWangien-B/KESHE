@@ -108,6 +108,28 @@ int main() {
   for (int i = 0; i < nr; ++i)
     CHECK(rec[i] != dept && Referral::similarity(h, dept, rec[i]) > 0 &&
           Referral::freeSlots(h, rec[i], 0, 0) > 0);
+  CHECK(load());
+  CHECK(!h.hasSchedule(x, 0, 1));
+  CHECK(ScheduleOps::setQuota(h, x, 0, 1, 3, -1) == ScheduleOps::SAVED);
+  CHECK(h.remaining(x, 0, 1) == 3);
+  CHECK(ScheduleOps::setQuota(h, x, 0, 1, 5, -1) == ScheduleOps::CHANGED);
+  CHECK(ScheduleOps::setQuota(h, -1, 0, 0, 10, -1) == ScheduleOps::INVALID);
+  CHECK(ScheduleOps::setQuota(h, x, 0, 1, 0, -1) == ScheduleOps::INVALID);
+  const int whenOpened = h.slot(x, 0, 1).version;
+  CHECK(BookingOps::create(h, a, x, 0, 1).result == BookingOps::OK);
+  CHECK(BookingOps::create(h, b, x, 0, 1).result == BookingOps::OK);
+  CHECK(ScheduleOps::setQuota(h, x, 0, 1, 8, whenOpened) == ScheduleOps::CHANGED);
+  CHECK(ScheduleOps::setQuota(h, x, 0, 1, 1, h.slot(x, 0, 1).version) == ScheduleOps::TOO_SMALL);
+  CHECK(ScheduleOps::setQuota(h, x, 0, 1, 2, h.slot(x, 0, 1).version) == ScheduleOps::SAVED);
+  CHECK(h.remaining(x, 0, 1) == 0);
+  CHECK(StopClinic::applyAndReschedule(h, x, 0, 1).rescheduled == 2);
+  CHECK(h.bookings[2].day == 0 && h.bookings[2].slot == 0);
+  CHECK(ScheduleOps::setQuota(h, x, 0, 1, 6, h.slot(x, 0, 1).version) == ScheduleOps::STOPPED);
+  CHECK(Health::check(h).ok());
+  h.slot(x, 0, 0).booked = 0;
+  CHECK(Health::check(h).slotUnder == 1 && Health::repair(h) == 1 && h.slot(x, 0, 0).booked == 2);
+  h.slot(x, 0, 0).booked = 16;
+  CHECK(!Health::check(h).ok() && Health::check(h).overQuota == 1);
   std::printf("[PASS] %d checks\n", checks);
   return 0;
 }

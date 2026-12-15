@@ -49,10 +49,7 @@ QueuePage::QueuePage(QWidget* parent) : PageBase(parent) {
     //  管理端：完整队列管理
     // ---------------------------------------------------------------------
     layout->addWidget(makeHint(QStringLiteral(
-        "选医生 → 看该医生的候诊队伍 → 叫号 / 过号 / 就诊完成。"
-        "队列用<b>环形队列</b>实现，入队出队都是 O(1)。"
-        "「先来先看」由 Queue::callNext 守住：队首已被叫号就不许越过他去叫后面的人；"
-        "过号记满 2 次重新排到队尾。替患者签到时点「患者签到…」。")));
+        "选医生查看队伍。叫号后可完成就诊或记录过号，连续两次过号将重新排到队尾。")));
 
     // 这里**不放患者下拉框**：这一页是"医生看自己的候诊队伍"，
     // 到底谁在队伍里由队列表本身说明；需要替某个患者签到时，
@@ -66,12 +63,13 @@ QueuePage::QueuePage(QWidget* parent) : PageBase(parent) {
     auto* inBtn = new QPushButton(QStringLiteral("患者签到…"), this);
     inBtn->setDefault(true);
     row->addWidget(inBtn);
-    auto* callBtn = new QPushButton(QStringLiteral("叫下一位"), this);
-    row->addWidget(callBtn);
-    auto* passBtn = new QPushButton(QStringLiteral("过号处理"), this);
-    row->addWidget(passBtn);
-    auto* finishBtn = new QPushButton(QStringLiteral("就诊完成"), this);
-    row->addWidget(finishBtn);
+    callBtn_ = new QPushButton(QStringLiteral("叫下一位"), this);
+    callBtn_->setObjectName(QStringLiteral("primary"));
+    row->addWidget(callBtn_);
+    passBtn_ = new QPushButton(QStringLiteral("过号处理"), this);
+    row->addWidget(passBtn_);
+    finishBtn_ = new QPushButton(QStringLiteral("就诊完成"), this);
+    row->addWidget(finishBtn_);
 
     row->addStretch(1);
     layout->addLayout(row);
@@ -94,9 +92,9 @@ QueuePage::QueuePage(QWidget* parent) : PageBase(parent) {
     layout->addWidget(table_, 1);
 
     connect(inBtn, &QPushButton::clicked, this, &QueuePage::onCheckIn);
-    connect(callBtn, &QPushButton::clicked, this, &QueuePage::onCallNext);
-    connect(passBtn, &QPushButton::clicked, this, &QueuePage::onPass);
-    connect(finishBtn, &QPushButton::clicked, this, &QueuePage::onFinish);
+    connect(callBtn_, &QPushButton::clicked, this, &QueuePage::onCallNext);
+    connect(passBtn_, &QPushButton::clicked, this, &QueuePage::onPass);
+    connect(finishBtn_, &QPushButton::clicked, this, &QueuePage::onFinish);
     connect(doctorCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             &QueuePage::onDoctorChanged);
     return;
@@ -202,30 +200,35 @@ void QueuePage::fillQueueTable() {
   const int doctor = doctorCombo_->count() > 0 ? doctorCombo_->currentData().toInt() : -1;
   if (doctor < 0) return;
 
+  shared::Lock lock;
   QVector<int> order;
   for (int i = 0; i < h.waiting.size(); ++i)
     if (h.waiting.at(i).doctor == doctor) order.append(i);
 
+  const bool called = !order.isEmpty() && h.waiting.at(order.first()).calledCount > 0;
+  callBtn_->setEnabled(!order.isEmpty() && !called);
+  passBtn_->setEnabled(called);
+  finishBtn_->setEnabled(called);
   table_->setRowCount(order.size());
   for (int r = 0; r < order.size(); ++r) {
     const Waiting& w = h.waiting.at(order[r]);
-    const int called = w.calledCount;
+    const int callCount = w.calledCount;
     QString status;
     QColor color(0xC8, 0xCE, 0xD6);
-    if (called == 0) {
+    if (callCount == 0) {
       status = QStringLiteral("等待中");
-    } else if (called == 1) {
+    } else if (callCount == 1) {
       status = QStringLiteral("已叫号，请进诊室");
       color = QColor(0x6E, 0xC8, 0x7E);
     } else {
-      status = QStringLiteral("已过号 %1 次，再叫不到就重新排队").arg(called - 1);
+      status = QStringLiteral("已过号 %1 次，再叫不到就重新排队").arg(callCount - 1);
       color = QColor(0xD8, 0xB0, 0x50);
     }
     const QStringList cells = {
         QString::number(w.queueNo),
         patientLabel(h, w.patient),
         status,
-        QString::number(called),
+        QString::number(callCount),
         QString::number(Queue::waitingAhead(h, w.patient, doctor)),
         QStringLiteral("第 %1 位").arg(Queue::positionOf(h, w.patient, doctor)),
     };
@@ -233,17 +236,20 @@ void QueuePage::fillQueueTable() {
       auto* item = new QTableWidgetItem(cells[c]);
       if (c != 1) item->setTextAlignment(Qt::AlignCenter);
       if (c == 2) item->setForeground(color);
+      item->setData(Qt::UserRole, w.patient);
       table_->setItem(r, c, item);
     }
   }
   table_->resizeRowsToContents();
 
-  int allWaiting = 0;
-  for (int i = 0; i < h.waiting.size(); ++i) ++allWaiting;
-  summary_->setText(QStringLiteral("%1 的候诊人数：%2（全院共 %3 人）")
-                        .arg(doctorName(h, doctor))
-                        .arg(order.size())
-                        .arg(allWaiting));
+  if (called) table_->selectRow(0);
+  else table_->clearSelection();
+  const QString head = order.isEmpty() ? QStringLiteral("暂无人候诊") :
+      QStringLiteral("%1 %2 号 · %3").arg(called ? QStringLiteral("已叫到") : QStringLiteral("下一位"))
+          .arg(h.waiting.at(order.first()).queueNo)
+          .arg(patientName(h, h.waiting.at(order.first()).patient).toHtmlEscaped());
+  summary_->setText(QStringLiteral("<b style='color:#74dfca'>%1</b>　　 本诊室 %2 人　 /　 全院 %3 人")
+                        .arg(head).arg(order.size()).arg(h.waiting.size()));
 }
 
 // =============================================================================
@@ -300,7 +306,7 @@ void QueuePage::fillMyBookings() {
         QStringLiteral("%1 %2").arg(deptName(h, h.doctors[b.doctor].dept),
                                     QString::fromUtf8(h.doctors[b.doctor].name)),
         QStringLiteral("%1 %2").arg(dayText(b.day), slotText(b.slot)),
-        roomName(h, h.doctors[b.doctor].room),
+        roomLabel(h, h.doctors[b.doctor].room),
         queueText,
     };
     for (int c = 0; c < cells.size(); ++c) {
@@ -505,7 +511,6 @@ void QueuePage::onCallNext() {
   const QueueResult r = Queue::callNext(h, doctor, patient);
   switch (r) {
     case QUEUE_OK:
-      lastCalledPatient_ = patient;
       notifier().ok(QStringLiteral("叫号：%1 到 %2 就诊（排队号 %3）")
                         .arg(patientName(h, patient), doctorName(h, doctor))
                         .arg(Queue::queueNoOf(h, patient, doctor)));
@@ -537,16 +542,16 @@ void QueuePage::onCallNext() {
   }
 }
 
-// 表格里选中那一行对应的患者；没选中返回 -1
+// 只处理屏幕上已经叫到的队首。另一端刚有操作时，不把点击应用到下一位。
 int QueuePage::selectedQueuePatient(int doctor) const {
-  Hospital& h = db();
-  const int row = table_->currentRow();
-  if (row < 0) return -1;
-  int idx = 0;
+  const auto* item = table_->item(0, 0);
+  if (!item) return -1;
+  const int shown = item->data(Qt::UserRole).toInt();
+  const auto& h = db();
   for (int i = 0; i < h.waiting.size(); ++i) {
-    if (h.waiting.at(i).doctor != doctor) continue;
-    if (idx == row) return h.waiting.at(i).patient;
-    ++idx;
+    const Waiting& w = h.waiting.at(i);
+    if (w.doctor == doctor)
+      return w.patient == shown && w.calledCount > 0 && w.queueNo == item->text().toInt() ? shown : -1;
   }
   return -1;
 }
@@ -554,8 +559,8 @@ int QueuePage::selectedQueuePatient(int doctor) const {
 void QueuePage::onPass() {
   Hospital& h = db();
   const int doctor = doctorCombo_->currentData().toInt();
-  int patient = selectedQueuePatient(doctor);   // 优先用表格里选中的那一行
-  if (patient < 0) patient = lastCalledPatient_;  // 否则用刚叫到的人
+  shared::Lock lock;
+  const int patient = selectedQueuePatient(doctor);
   if (doctor < 0 || patient < 0) {
     notifier().warn(QStringLiteral("请先在队列表里选中一位患者，或先叫号"));
     return;
@@ -575,8 +580,8 @@ void QueuePage::onPass() {
 void QueuePage::onFinish() {
   Hospital& h = db();
   const int doctor = doctorCombo_->currentData().toInt();
-  int patient = selectedQueuePatient(doctor);
-  if (patient < 0) patient = lastCalledPatient_;
+  shared::Lock lock;
+  const int patient = selectedQueuePatient(doctor);
   if (doctor < 0 || patient < 0) {
     notifier().warn(QStringLiteral("请先在队列表里选中一位患者，或先叫号"));
     return;
@@ -586,7 +591,6 @@ void QueuePage::onFinish() {
   if (r == QUEUE_OK) {
     notifier().ok(QStringLiteral("就诊完成：%1 已离开 %2 的队列，对应预约标记为「已完成」")
                       .arg(patientName(h, patient), doctorName(h, doctor)));
-    lastCalledPatient_ = -1;
   } else {
     notifier().warn(QStringLiteral("该患者不在 %1 的队列里").arg(doctorName(h, doctor)));
   }

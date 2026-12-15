@@ -126,26 +126,18 @@ void AboutPage::fillHealth() {
 
   QString html;
   if (r.ok()) {
-    html = QStringLiteral("<span style='color:#6ec87e;font-weight:bold;'>✓ 数据一致</span>："
-                          "预约表 %1 条（其中「已预约」%2 条），各时段的已约数与预约表"
-                          "<b>逐条对上</b>，所有下标引用有效。")
-               .arg(r.totalBookings)
-               .arg(r.activeBookings);
+    html = QStringLiteral("<b style='color:#6ec87e'>数据自检通过</b>　预约记录 %1 条，待就诊 %2 条。已完成的就诊计入已用号源。")
+               .arg(r.totalBookings).arg(r.activeBookings);
   } else {
-    html = QStringLiteral("<span style='color:#b04a4a;font-weight:bold;'>✗ 发现不一致</span>："
-                          "余额对不上 %1 处、无效引用 %2 条、负数余额 %3 处。"
-                          "这意味着系统以为还有号、实际已被约走 —— 会超卖，建议点「自检并修复」。")
-               .arg(r.slotUnder)
-               .arg(r.badBooking + r.badWaiting)
-               .arg(r.negativeBooked);
+    html = QStringLiteral("<b style='color:#ff9498'>需要核对</b>　少计号源 %1 处，引用异常 %2 条，负值 %3 处，超额 %4 处，重复时段 %5 条。"
+                          "自动修复只补足少计的号源。")
+               .arg(r.slotUnder).arg(r.badBooking + r.badWaiting).arg(r.negativeBooked)
+               .arg(r.overQuota).arg(r.conflicts);
   }
-  if (r.slotOver > 0) {
-    html += QStringLiteral("<br><span style='color:#8a9199;'>另有 %1 个时段的已约数"
-                           "大于本系统里的预约记录 —— 那是数据文件自带的初始已约数，属正常。</span>")
-                .arg(r.slotOver);
-  }
+  if (r.slotOver > 0)
+    html += QStringLiteral("<br>另有 %1 个时段的已用号源多于有效及已完成记录，请核对来源。").arg(r.slotOver);
   if (r.nearCapacity > 0) {
-    html += QStringLiteral("<br><span style='color:#d8b050;'>⚠ 有 %1 张表已用超过 90%% 容量，"
+    html += QStringLiteral("<br><span style='color:#d8b050;'>⚠ 有 %1 张表已用达到 90% 容量，"
                            "再涨就会开始丢记录。</span>")
                 .arg(r.nearCapacity);
   }
@@ -158,6 +150,7 @@ void AboutPage::fillHealth() {
 
 // 显示共享区里的审计日志（最新的在上面）
 void AboutPage::fillOps() {
+  shared::Lock lock;
   const shared::OpEntry* ops = shared::opEntries();
   if (ops == nullptr) {
     opsTable_->setRowCount(0);
@@ -239,7 +232,7 @@ void AboutPage::refreshPage() {
   const long long total = static_cast<long long>(sizeof(Hospital));
   summary_->setText(QStringLiteral(
                         "<b>数据总库 sizeof(Hospital) = %1 字节（约 %2 KB）</b>，"
-                        "全程序只有 db() 这一个实例，放在静态存储区而不是栈上。")
+                        "业务数据由 db() 统一访问，双端通过本机文件映射共享。")
                         .arg(total)
                         .arg(total / 1024));
 

@@ -429,7 +429,7 @@ static bool loadDoctors() {
     for (int i = 0; i < h.doctors.size(); ++i) {
       const int room = h.findRoom(pendingRoom_[i]);
       h.doctors[i].room = room;
-      if (room < 0) warn("doctors.txt", "房间编号在 layout.txt 中不存在：", pendingRoom_[i]);
+      if (room < 0 && pendingRoom_[i][0]) warn("doctors.txt", "房间编号在 layout.txt 中不存在：", pendingRoom_[i]);
     }
     return true;
   }

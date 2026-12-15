@@ -79,6 +79,7 @@ enum OpKind {
   OP_RESCHEDULE = 12,   // 停诊后自动改约
   OP_ADD_PATIENT = 13,  // 登记新患者
   OP_ADD_DOCTOR = 14,   // 登记新医生
+  OP_QUOTA = 17,        // 新增排班或调整号源
   OP_MOVE = 16,         // 患者主动改约
   OP_SHIFT = 15,        // 换班（号源带预约转移）
 };

@@ -35,6 +35,12 @@ class SchedulePage : public PageBase {
   void onShiftClicked();  // 换班：把该时段的坐诊医生换成另一位
 
  private:
+  void clearChoice();
+  void restoreChoice();
+  void onEditQuota();
+  QPushButton* quotaBtn_ = nullptr;
+  QTableWidget* visits_ = nullptr;
+  QLabel* impact_ = nullptr;
   void rebuildDoctorCombos();
   void rebuildDeptCombo();
   void fillByDoctor();

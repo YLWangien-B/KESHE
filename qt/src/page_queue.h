@@ -49,7 +49,9 @@ class QueuePage : public PageBase {
   QComboBox* doctorCombo_ = nullptr;
   QTableWidget* table_ = nullptr;
   QLabel* summary_ = nullptr;
-  int lastCalledPatient_ = -1;  // 最近一次叫到的人，「就诊完成」默认操作他
+  QPushButton* callBtn_ = nullptr;
+  QPushButton* passBtn_ = nullptr;
+  QPushButton* finishBtn_ = nullptr;
 
   // ---- 患者端 ----
   QTableWidget* myTable_ = nullptr;  // 我的预约

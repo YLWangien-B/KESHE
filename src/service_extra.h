@@ -189,8 +189,31 @@ inline int rank(const Hospital& h, int dept, int day, int slot, int* out, int ca
 // =============================================================================
 //  扩展 2 的后半句：换班
 //
-//  同时段换班：原医生停止接诊，保留凭证，预约转到目标医生的诊室。
-//  已完成的就诊仍占用原时段的接诊量，只有有效预约消耗目标医生的余号。
+// 排班操作使用打开编辑框时的版本号，防止拿旧界面覆盖另一端刚完成的预约。
+namespace ScheduleOps {
+enum Result { SAVED, INVALID, CHANGED, STOPPED, TOO_SMALL };
+inline Result setQuota(Hospital& h, int doctor, int day, int slot, int quota, int expectedVersion) {
+  shared::Lock lock;
+  if (doctor < 0 || doctor >= h.doctors.size() || day < 0 || day >= kMaxDay ||
+      slot < 0 || slot > 1 || quota < 1 || quota > kMaxBook) return INVALID;
+  const int dept = h.doctors[doctor].dept;
+  if (dept < 0 || dept >= h.depts.size()) return INVALID;
+  auto& cell = h.slot(doctor, day, slot);
+  if ((cell.assigned ? cell.version : -1) != expectedVersion) return CHANGED;
+  if (cell.assigned && cell.stopped) return STOPPED;
+  if (cell.assigned && cell.booked > quota) return TOO_SMALL;
+  if (cell.assigned && cell.quota == quota) return SAVED;
+  if (!cell.assigned) cell = ScheduleSlot{};
+  cell.quota = quota;
+  cell.assigned = true;
+  cell.version = ++h.versionClock;
+  shared::logOp(shared::OP_QUOTA, -1, doctor, quota);
+  shared::bump();
+  return SAVED;
+}
+}  // namespace ScheduleOps
+
+// 换班保留凭证。已完成的就诊仍占原医生的接诊量。
 namespace Shift {
 
 enum Result {
@@ -261,7 +284,7 @@ inline ShiftResult transfer(Hospital& h, int fromDoctor, int day, int slot, int 
   }
 
   to.booked += count;
-  from.booked -= count;
+  from.booked = from.booked >= count ? from.booked - count : 0;
   from.stopped = true;
   to.version = ++h.versionClock;
   from.version = ++h.versionClock;
@@ -712,6 +735,8 @@ namespace Health {
 struct Report {
   int totalBookings = 0;   // 预约表总条数
   int activeBookings = 0;  // 其中状态为「已预约」的
+  int conflicts = 0;       // 同一患者同时段有多张有效预约
+  int overQuota = 0;       // 已用号源超出接诊上限
   int slotUnder = 0;       // booked **小于**预约表条数的时段数 —— 危险，可能超卖
   int slotOver = 0;        // booked 大于预约表条数 —— 多半是数据文件自带的初始已约数
   int badBooking = 0;      // 指向不存在的医生/患者/时段的预约条数
@@ -723,13 +748,14 @@ struct Report {
   // slotOver 不计入：数据文件本来就带初始已约数（医院已有的预约记录不在本系统里），
   // 那种情况 booked 大于预约表条数是正常的。
   bool ok() const {
-    return slotUnder == 0 && badBooking == 0 && badWaiting == 0 && negativeBooked == 0;
+    return !slotUnder && !badBooking && !badWaiting && !negativeBooked && !conflicts && !overQuota;
   }
 };
 
 inline Report check(const Hospital& h) {
   Report r;
   r.totalBookings = h.bookings.size();
+  bool taken[kMaxPatient][kMaxDay][2]{};
 
   // 实际「已预约」的条数，按 (医生, 日期, 时段) 分开计数。
   // 上限是 kMaxDoctor × kMaxDay × 2 个时段 = 64 × 7 × 2 = 896 个 int，约 3.5 KB，
@@ -755,6 +781,12 @@ inline Report check(const Hospital& h) {
     }
     if (b.status == BOOKED) {
       ++r.activeBookings;
+      bool& busy = taken[b.patient][b.day][b.slot];
+      if (busy) ++r.conflicts;
+      busy = true;
+    }
+    if (b.status == BOOKED || b.status == FINISHED) {
+      if (!h.hasSchedule(b.doctor, b.day, b.slot)) ++r.badBooking;
       ++expect[b.doctor][b.day][b.slot];
     }
   }
@@ -767,6 +799,7 @@ inline Report check(const Hospital& h) {
         // 拿它们比 booked 会误报「负余号」。
         if (!h.hasSchedule(d, day, s)) continue;
         const ScheduleSlot& slot = h.doctors[d].schedule.slot(day, s);
+        if (slot.booked > slot.quota) ++r.overQuota;
         if (slot.booked < 0) {
           ++r.negativeBooked;
           continue;
@@ -818,7 +851,7 @@ inline int repair(Hospital& h) {
 
   for (int i = 0; i < h.bookings.size(); ++i) {
     const Booking& b = h.bookings[i];
-    if (b.status != BOOKED) continue;
+    if (b.status != BOOKED && b.status != FINISHED) continue;
     if (b.doctor < 0 || b.doctor >= h.doctors.size()) continue;
     if (b.day < 0 || b.day >= kMaxDay || b.slot < 0 || b.slot >= 2) continue;
     ++expect[b.doctor][b.day][b.slot];
@@ -831,6 +864,7 @@ inline int repair(Hospital& h) {
   for (int d = 0; d < h.doctors.size(); ++d) {
     for (int day = 0; day < kMaxDay; ++day) {
       for (int s = 0; s < 2; ++s) {
+        if (!h.hasSchedule(d, day, s)) continue;
         ScheduleSlot& slot = h.doctors[d].schedule.slot(day, s);
         if (slot.booked < expect[d][day][s]) {
           slot.booked = expect[d][day][s];
