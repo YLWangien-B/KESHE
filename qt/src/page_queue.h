@@ -16,6 +16,8 @@
 
 #include "qt_widgets.h"
 
+class Hospital;
+
 class QComboBox;
 class QGroupBox;
 class QLabel;
@@ -40,13 +42,16 @@ class QueuePage : public PageBase {
   void onMyBookingClicked(int row, int col);
 
  private:
-  void rebuildDoctorCombo();    // 管理端：按患者过滤医生下拉框
+  int queueDoctor(const Hospital& h) const;
+  void rebuildDoctorCombo();    // 管理端：选择要查看的医生
   int selectedQueuePatient(int doctor) const;  // 表格里选中那一行的患者
   void fillQueueTable();        // 管理端：该医生的队伍
   void fillMyBookings();        // 患者端：我的预约 + 排队状态
   void updateMyQueueStatus();   // 患者端：下方「我的候诊状态」
 
-  // ---- 管理端 ----
+  // ---- 管理端与医生端 ----
+  QLabel* clinic_ = nullptr;
+  QPushButton* staffCheckIn_ = nullptr;
   QComboBox* doctorCombo_ = nullptr;
   QTableWidget* table_ = nullptr;
   QLabel* summary_ = nullptr;

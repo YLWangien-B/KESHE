@@ -16,6 +16,7 @@
  * ========================================================================== */
 #pragma once
 
+#include <QByteArray>
 #include <QObject>
 #include <QString>
 
@@ -38,6 +39,7 @@ enum Page {
   PAGE_REGISTRY,    // 人员管理（管理端专有：登记患者 / 医生）
   PAGE_ABOUT,       // 数据总览
   PAGE_HOME,        // 首页（患者端：待就诊卡片 + 快捷入口）
+  PAGE_CLINICIAN_ROSTER,
   PAGE_COUNT
 };
 
@@ -55,6 +57,7 @@ struct QtState {
   // 患者端必须先登录才能用：登录后 patient 就是「我是谁」，
   // 各页面不再允许切换成别人（见 page_booking / page_manage / page_queue）。
   bool loggedIn = false;
+  QByteArray staffDoctorCode;  // 医生端的会话身份，按编号解析，避免依赖数据表下标
 
   // 跨页面共享的选择
   int patient = 0;  // 当前患者（患者端=登录身份；管理端=正在查看的患者）
@@ -83,6 +86,7 @@ struct QtState {
 };
 
 QtState& state();
+int staffDoctorId(const Hospital& h);
 
 // ------------------------------ 通知中心 ------------------------------
 // 单例 QObject，用信号把消息广播给主窗口（操作日志 + 状态栏）。

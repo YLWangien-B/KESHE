@@ -109,7 +109,7 @@ int main(int argc, char** argv) {
   // ---- 装载数据（与另外两个界面共用同一份 Loader）----
   if (sharedMode) {
     if (!shared::open(qt::state().dataDir) ||
-        !shared::join(qt::isAdmin() ? shared::ROLE_ADMIN : shared::ROLE_PATIENT)) {
+        !shared::join(qt::sharedRole())) {
       shared::close();
       QMessageBox::critical(nullptr, QStringLiteral("无法连接共享数据"),
           QStringLiteral("请检查目录权限、数据格式和存档版本，或关闭多余窗口（同一目录最多 %1 个进程）。\n"
@@ -126,7 +126,7 @@ int main(int argc, char** argv) {
   // 那份数据」，提前取会拿到本地实例，于是同一个程序里出现两份数据。
   Hospital& h = db();
 
-  std::printf("装载完成：科室 %d 个 / 症状 %d 个（二部图 %d 条关联）/ 医生 %d 名 / "
+  if (qt::isAdmin()) std::printf("装载完成：科室 %d 个 / 症状 %d 个（二部图 %d 条关联）/ 医生 %d 名 / "
               "患者 %d 名 / 房间 %d 间\n",
               h.depts.size(), h.symptomGraph.symptomCount(), h.symptomGraph.edgeCount(),
               h.doctors.size(), h.patients.size(), h.rooms.size());
@@ -137,7 +137,7 @@ int main(int argc, char** argv) {
     std::printf("（有 %d 行数据未通过校验，已跳过）\n", Loader::errorCount());
   }
 
-  // ---- 患者端：先用姓名登录（注册由医院在管理端完成，客户端不提供注册入口）----
+  // 患者用登记姓名登录，医生用管理端分配的编号登录。
   if (!qt::isAdmin()) {
     if (shootMode) {
       // 截图模式：先把登录框渲染成一张图（说明书要用），再自动登录
@@ -149,19 +149,22 @@ int main(int argc, char** argv) {
         dlg.show();
         QApplication::processEvents();
         QApplication::processEvents();
-        const bool ok = dlg.grab().save(shotDir + QStringLiteral("/login.png"));
+        const QString file = qt::isDoctor() ? QStringLiteral("/doctor-login.png") : QStringLiteral("/login.png");
+        const bool ok = dlg.grab().save(shotDir + file);
         std::printf("[shot] 登录框 -> %s\n", ok ? "ok" : "FAILED");
         dlg.close();
       }
-      qt::state().patient = 0;
-      qt::state().loggedIn = true;
+      if (qt::isDoctor() && h.doctors.size() > 0) qt::state().staffDoctorCode = h.doctors[0].code;
+      if (qt::isPatient()) {
+        qt::state().patient = 0;
+        qt::state().loggedIn = true;
+      }
     } else if (!qt::LoginDialog::runLogin(nullptr)) {
       shared::close();
       std::printf("[登录] 用户取消登录，退出。\n");
       return 0;
     }
-    if (!shootMode)
-      std::printf("[登录] 患者下标 %d 登录成功\n", qt::state().patient);
+    if (!shootMode) std::printf("[登录] %s登录成功\n", qt::roleName());
   }
 
   // ---- 主窗口 ----
@@ -171,7 +174,7 @@ int main(int argc, char** argv) {
   window.afterLoad();  // 状态栏摘要 + 切到第一页
 
   // ---- 逐页截图模式（开发与文档用）----
-  //   patient.exe / admin.exe --shots _test/data
+  //   patient.exe / doctor.exe / admin.exe --shots _test/data
   // 各角色可见页面存到 build/manual_shots/。
   // 为什么需要它：GUI 的自动化验证很容易被「窗口抢不到焦点」卡住，
   // 用 QWidget::grab() 直接渲染就绕开了这个问题，而且产物可以直接放文档里。
@@ -200,7 +203,7 @@ int main(int argc, char** argv) {
     qt::notifier().warn(QStringLiteral("装载时有 %1 行未通过校验、%2 处容量溢出，详见控制台")
                             .arg(Loader::errorCount())
                             .arg(Loader::overflowCount()));
-  } else {
+  } else if (qt::isAdmin()) {
     qt::notifier().ok(QStringLiteral("数据装载完成：科室 %1 / 症状 %2 / 医生 %3 / 患者 %4 / 房间 %5")
                           .arg(h.depts.size())
                           .arg(h.symptomGraph.symptomCount())

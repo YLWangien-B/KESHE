@@ -1,6 +1,6 @@
 @echo off
 rem ============================================================================
-rem  build_qt.bat - build the Qt 6 graphical UI: patient.exe and admin.exe
+rem  build_qt.bat - build the Qt 6 graphical UI: patient.exe, doctor.exe and admin.exe
 rem
 rem  Usage (from anywhere):  tools\build_qt.bat  [clean]
 rem
@@ -95,19 +95,23 @@ cmake --build "%BUILDDIR%" --parallel %EXTRA%
 if errorlevel 1 exit /b 1
 
 if /I "%~1"=="test" (
-    cmake --build "%BUILDDIR%" --parallel --target patient_check admin_check
+    cmake --build "%BUILDDIR%" --parallel --target patient_check doctor_check admin_check
     if errorlevel 1 exit /b 1
     cd /d "%ROOT%" || exit /b 1
     set "PATH=%QTDIR%\bin;%PATH%"
     set "QT_SCALE_FACTOR=0.7"
     build\patient_check.exe || exit /b 1
+    build\doctor_check.exe || exit /b 1
     build\admin_check.exe || exit /b 1
+    build\admin_check.exe --roles || exit /b 1
 )
 
 echo.
 echo [OK] %ROOT%\build\patient.exe   (患者端)
+echo [OK] %ROOT%\build\doctor.exe
 echo [OK] %ROOT%\build\admin.exe     (管理端)
 echo      Run them with:  tools\run_qt.bat patient
+echo                      tools\run_qt.bat doctor
 echo                      tools\run_qt.bat admin
 echo      Shared by default. For an isolated demo use tools\run_sandbox.bat
 exit /b 0

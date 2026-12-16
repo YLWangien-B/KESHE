@@ -1,9 +1,10 @@
-// 测试入口与产品分离。使用 Qt 控件和真实信号槽，在独立的六文件样本上完成患者、管理两条流程。
+// 测试入口与产品分离。使用 Qt 控件和真实信号槽，在独立的六文件样本上完成患者、管理和医生流程。
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
 #include <QInputDialog>
@@ -12,6 +13,7 @@
 #include <QPlainTextEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QProcess>
 #include <QPushButton>
 #include <QTableWidget>
 #include <QTemporaryDir>
@@ -461,6 +463,149 @@ static int adminFlow(MainWindow& w) {
   return 0;
 }
 
+static int doctorFlow(MainWindow& w) {
+  auto& h = db();
+  const int doctor = h.findDoctor("D1"), other = h.findDoctor("D3");
+  CHECK(doctor >= 0 && other >= 0 && staffDoctorId(h) == doctor);
+  CHECK(w.currentPage() == PAGE_QUEUE && !w.findChild<QComboBox*>());
+  for (int page : {PAGE_REGISTRY, PAGE_ABOUT, PAGE_SCHEDULE, PAGE_MANAGE, PAGE_BOOK}) {
+    w.switchPage(page);
+    CHECK(w.currentPage() == PAGE_QUEUE);
+  }
+  auto* status = w.findChild<QLabel*>("sharedStatus");
+  CHECK(status && !status->text().contains("患者 12"));
+
+  const auto own = BookingOps::create(h, 0, doctor, 0, 0);
+  const auto outside = BookingOps::create(h, 1, other, 0, 0);
+  CHECK(own.result == BookingOps::OK && outside.result == BookingOps::OK);
+  state().doctor = other;  // 管理端使用的选项不影响医生端的权限。
+  bool ownOnly = false;
+  QTimer::singleShot(60, &w, [&]() {
+    auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+    if (!dialog) return;
+    const auto items = dialog->comboBoxItems();
+    ownOnly = items.size() == 1 && items.first().contains(QString::fromUtf8(own.booking.ticket));
+    if (ownOnly) dialog->accept();
+    else dialog->reject();
+  });
+  CHECK(click(w, "患者签到") && ownOnly && h.visits.checkedIn[own.index] &&
+        !h.visits.checkedIn[outside.index]);
+  CHECK(Queue::checkIn(h, 1, other, outside.index) == QUEUE_OK);
+  w.switchPage(PAGE_QUEUE);
+  auto* queue = w.findChild<QTableWidget*>("staffQueue");
+  CHECK(queue && queue->rowCount() == 1 && queue->item(0, 1)->text() == patientName(h, 0));
+  CHECK(click(w, "叫下一位") && shot(w, "doctor-session"));
+  CHECK(click(w, "过号处理") && click(w, "过号处理"));
+  CHECK(click(w, "叫下一位") && click(w, "就诊完成"));
+  CHECK(h.bookings[own.index].status == FINISHED && h.bookings[outside.index].status == BOOKED &&
+        h.waiting.size() == 1 && h.waiting.at(0).doctor == other && h.waiting.at(0).calledCount == 0);
+
+  auto* nav = w.findChild<QListWidget*>("staffNavigation");
+  CHECK(nav && nav->count() == 2 && nav->item(1)->text() == "我的排班");
+  nav->setCurrentRow(1);
+  CHECK(w.currentPage() == PAGE_CLINICIAN_ROSTER);
+  auto* roster = w.findChild<QTableWidget*>("clinicianRoster");
+  CHECK(roster && roster->item(0, 0)->text().contains("/ 15") &&
+        roster->editTriggers() == QAbstractItemView::NoEditTriggers);
+  CHECK(shot(w, "doctor-roster"));
+  CHECK(click(w, "返回接诊队列") && w.currentPage() == PAGE_QUEUE && queue->rowCount() == 0);
+  CHECK(Health::check(h).ok());
+  return 0;
+}
+
+template <class Ready>
+static bool until(Ready ready) {
+  QElapsedTimer elapsed;
+  elapsed.start();
+  do {
+    if (ready()) return true;
+    QEventLoop loop;
+    QTimer::singleShot(75, &loop, &QEventLoop::quit);
+    loop.exec();
+  } while (elapsed.elapsed() < 5500);
+  return ready();
+}
+
+// 三个独立 Qt 进程在同一份样例上运行。跨端状态变化由生产定时器刷新。
+static int patientHandoff(MainWindow& w, const QString& path) {
+  auto& h = db();
+  const int patient = state().patient;
+  const int from = h.findDoctor("D1"), to = h.findDoctor("D3");
+  const auto receipt = BookingOps::create(h, patient, from, 0, 0);
+  CHECK(receipt.result == BookingOps::OK);
+  w.switchPage(PAGE_QUEUE);
+  CHECK(click(w, "签到排队"));
+  auto* notice = w.findChild<QPushButton*>("noticeButton");
+  auto* called = w.findChild<QPushButton*>("calledButton");
+  auto* tickets = w.findChild<QTableWidget*>("patientQueueTickets");
+  CHECK(notice && called && tickets);
+  CHECK(until([&]() {
+    return notice->text().contains("(1)") && tickets->item(0, 1) &&
+           tickets->item(0, 1)->text().contains(doctorName(h, to)) &&
+           tickets->item(0, 4)->text() == "未签到";
+  }));
+  CHECK(click(w, "签到排队"));
+  CHECK(until([&]() { return called->isVisible() && called->text().contains(doctorName(h, to)); }));
+  QFile seen(path + "/patient-saw-call");
+  CHECK(seen.open(QIODevice::WriteOnly));
+  seen.close();
+  CHECK(until([&]() { return tickets->item(0, 4) && tickets->item(0, 4)->text() == "已完成"; }));
+  return 0;
+}
+
+static int doctorHandoff(MainWindow& w, const QString& path) {
+  w.switchPage(PAGE_CLINICIAN_ROSTER);
+  auto* roster = w.findChild<QTableWidget*>("clinicianRoster");
+  CHECK(roster && until([&]() { return roster->item(0, 0)->text().contains("1 / 9"); }));
+  CHECK(click(w, "返回接诊队列"));
+  auto* queue = w.findChild<QTableWidget*>("staffQueue");
+  CHECK(queue && until([&]() { return queue->rowCount() == 1; }));
+  CHECK(click(w, "叫下一位"));
+  CHECK(until([&]() { return QFile::exists(path + "/patient-saw-call"); }));
+  CHECK(click(w, "就诊完成"));
+  return 0;
+}
+
+static int threeRoleFlow(MainWindow& w, const QString& path) {
+  QProcess patient, doctor;
+  const QString bin = QCoreApplication::applicationDirPath();
+  patient.start(bin + "/patient_check.exe", {"--handoff", path});
+  doctor.start(bin + "/doctor_check.exe", {"--handoff", path});
+  CHECK(patient.waitForStarted() && doctor.waitForStarted());
+
+  auto& h = db();
+  auto* status = w.findChild<QLabel*>("sharedStatus");
+  CHECK(status && until([&]() {
+    shared::Lock lock;
+    return h.bookings.size() == 1 && h.visits.checkedIn[0] &&
+           status->text().contains("医生端") && status->text().contains("患者端");
+  }));
+  w.switchPage(PAGE_SCHEDULE);
+  QTableWidget* grid = nullptr;
+  for (auto* table : w.findChildren<QTableWidget*>())
+    if (table->isVisible() && table->rowCount() == 2 && table->columnCount() == 7) grid = table;
+  CHECK(grid);
+  grid->cellClicked(0, 0);
+  QTimer::singleShot(60, &w, [&]() {
+    auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+    if (!dialog) return;
+    auto* choices = dialog->findChild<QComboBox*>();
+    const int index = choices ? choices->findData(h.findDoctor("D3")) : -1;
+    if (index < 0) { dialog->reject(); return; }
+    choices->setCurrentIndex(index);
+    dialog->accept();
+  });
+  CHECK(click(w, "换班"));
+  CHECK(until([&]() { return patient.state() == QProcess::NotRunning && doctor.state() == QProcess::NotRunning; }));
+  std::printf("%s%s", patient.readAllStandardOutput().constData(), doctor.readAllStandardOutput().constData());
+  CHECK(patient.exitStatus() == QProcess::NormalExit && patient.exitCode() == 0 &&
+        doctor.exitStatus() == QProcess::NormalExit && doctor.exitCode() == 0);
+  CHECK(h.bookings[0].status == FINISHED && h.bookings[0].doctor == h.findDoctor("D3") &&
+        h.visits.notices.size() == 1 && shared::opFillCount() >= 6 && Health::check(h).ok());
+  std::printf("[PASS] concurrent three-role handoff\n");
+  return 0;
+}
+
 int main(int argc, char** argv) {
   QApplication app(argc, argv);
   InvisibleWindows filter;
@@ -468,14 +613,30 @@ int main(int argc, char** argv) {
   QApplication::setStyle("Fusion");
   applyTheme(app);
   QTimer::singleShot(20000, &app, []() { qFatal("UI timeout waiting for a dialog"); });
+  const auto args = app.arguments();
+  const bool handoff = args.size() == 3 && args[1] == "--handoff";
   QTemporaryDir dir("build/ui-check-XXXXXX");
+  const QString path = handoff ? args[2] : QDir().relativeFilePath(dir.path());
   CHECK(dir.isValid() && QDir().mkpath("build/manual_shots"));
-  const auto files = QDir("_test/data").entryList({"*.txt"}, QDir::Files);
-  CHECK(files.size() == 6);
-  for (const auto& name : files) CHECK(QFile::copy("_test/data/" + name, dir.filePath(name)));
-  const auto path = QDir().relativeFilePath(dir.path()).toLocal8Bit();
-  std::snprintf(state().dataDir, sizeof(state().dataDir), "%s", path.constData());
-  CHECK(shared::open(state().dataDir) && shared::join(isPatient() ? shared::ROLE_PATIENT : shared::ROLE_ADMIN));
+  if (handoff) {
+    CHECK(!isAdmin() && path.startsWith("build/ui-check-") && !path.mid(6).contains('/'));
+  } else {
+    const auto files = QDir("_test/data").entryList({"*.txt"}, QDir::Files);
+    CHECK(files.size() == 6);
+    for (const auto& name : files) CHECK(QFile::copy("_test/data/" + name, dir.filePath(name)));
+  }
+  std::snprintf(state().dataDir, sizeof(state().dataDir), "%s", path.toLocal8Bit().constData());
+  CHECK(shared::open(state().dataDir) && shared::join(sharedRole()));
+  if (isDoctor()) {
+    LoginDialog login;
+    login.show();
+    auto* edit = login.findChild<QLineEdit*>("identityInput");
+    CHECK(edit);
+    edit->setText("INVALID-CODE");
+    CHECK(click(login, "登录") && login.isVisible() && state().staffDoctorCode.isEmpty());
+    edit->setText(handoff ? "D3" : "D1");
+    CHECK(click(login, "登录") && login.result() == QDialog::Accepted);
+  }
   if (isPatient()) {
     LoginDialog login;
     login.show();
@@ -488,7 +649,11 @@ int main(int argc, char** argv) {
   w.show();
   w.afterLoad();
   QApplication::processEvents();
-  const int result = isPatient() ? (patientFlow(w) || liveUpdatesFlow(w)) : adminFlow(w);
+  int result = 0;
+  if (handoff) result = isDoctor() ? doctorHandoff(w, path) : patientHandoff(w, path);
+  else if (isAdmin()) result = args.contains("--roles") ? threeRoleFlow(w, path) : adminFlow(w);
+  else if (isDoctor()) result = doctorFlow(w);
+  else result = patientFlow(w) || liveUpdatesFlow(w);
   if (!result) std::printf("[PASS] %s: %d UI checks\n", roleName(), checks);
   return result;
 }

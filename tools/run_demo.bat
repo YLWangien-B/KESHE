@@ -25,6 +25,7 @@ if /I "%~1"=="prepare" exit /b 0
 
 :launch
 if not exist "build\patient.exe" goto compile
+if not exist "build\doctor.exe" goto compile
 if exist "build\admin.exe" goto ready
 :compile
 call "tools\build_qt.bat" || exit /b 1
@@ -32,6 +33,7 @@ call "tools\build_qt.bat" || exit /b 1
 set "PATH=D:\Qt\6.8.3\msvc2022_64\bin;%PATH%"
 echo [demo] Shared directory: %DATASET%
 start "Hospital - admin" "build\admin.exe" --shared "%DATASET%"
+start "Hospital - doctor" "build\doctor.exe" --shared "%DATASET%"
 start "Hospital - patient 1" "build\patient.exe" --shared "%DATASET%"
 start "Hospital - patient 2" "build\patient.exe" --shared "%DATASET%"
 exit /b 0

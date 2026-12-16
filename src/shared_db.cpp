@@ -333,6 +333,7 @@ const char* roleText(uint32_t role) {
     case ROLE_PATIENT: return "患者端";
     case ROLE_ADMIN: return "管理端";
     case ROLE_CONSOLE: return "字符界面";
+    case ROLE_DOCTOR: return "医生端";
     default: return "未知";
   }
 }

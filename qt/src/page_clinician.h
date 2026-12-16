@@ -1,0 +1,21 @@
+#pragma once
+
+#include "qt_widgets.h"
+
+class QLabel;
+class QTableWidget;
+
+namespace qt {
+
+class ClinicianRosterPage : public PageBase {
+ public:
+  explicit ClinicianRosterPage(QWidget* parent = nullptr);
+  void refreshPage() override;
+
+ private:
+  QLabel* identity_ = nullptr;
+  QLabel* summary_ = nullptr;
+  QTableWidget* roster_ = nullptr;
+};
+
+}  // namespace qt

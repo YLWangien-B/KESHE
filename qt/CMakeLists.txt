@@ -1,11 +1,12 @@
 ﻿# =============================================================================
 #  HospitalQt —— 医院门诊预约与智能导诊系统（Qt 6 图形界面）
 #
-#  这一份代码编译出两个程序：
+#  这一份代码编译出三个程序：
 #      patient.exe   患者端：导诊、查医生、预约、取消预约、看路线、签到候诊
+#      doctor.exe    医生端：本人排班、本诊室签到、叫号、过号、完成
 #      admin.exe     管理端：查医生、预约总览、排班与停诊、叫号/过号/完成、看路线
 #
-#  两者的界面代码完全共用，靠宏 APP_ROLE_ADMIN 区分角色（见 qt_role.h）。
+#  三端共用界面层，编译时由 qt_role.cpp 选择角色。
 #
 #  ---------------------------------------------------------------------------
 #  设计要点
@@ -80,6 +81,8 @@ set(APP_SOURCES
     src/page_route.h
     src/page_queue.cpp
     src/page_queue.h
+    src/page_clinician.cpp
+    src/page_clinician.h
     src/page_home.cpp
     src/page_home.h
     src/page_registry.cpp
@@ -111,19 +114,21 @@ target_compile_options(hospital_ui PUBLIC ${SHARED_OPTIONS})
 target_compile_definitions(hospital_ui PUBLIC QT_NO_KEYWORDS)
 target_link_libraries(hospital_ui PUBLIC Qt6::Widgets)
 
-foreach(role patient admin)
+foreach(role patient doctor admin)
     add_executable(${role} src/main.cpp src/qt_role.cpp)
     target_link_libraries(${role} PRIVATE hospital_ui)
     set_target_properties(${role} PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../build")
 endforeach()
 target_compile_definitions(admin PRIVATE APP_ROLE_ADMIN)
+target_compile_definitions(doctor PRIVATE APP_ROLE_DOCTOR)
 
 # 仅按需编译检查程序。测试创建临时数据目录，不访问日常存档。
-foreach(role patient admin)
+foreach(role patient doctor admin)
     add_executable(${role}_check EXCLUDE_FROM_ALL ../tools/ui_check.cpp src/qt_role.cpp)
     target_link_libraries(${role}_check PRIVATE hospital_ui)
     set_target_properties(${role}_check PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../build")
 endforeach()
 target_compile_definitions(admin_check PRIVATE APP_ROLE_ADMIN)
+target_compile_definitions(doctor_check PRIVATE APP_ROLE_DOCTOR)

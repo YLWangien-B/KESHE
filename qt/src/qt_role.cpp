@@ -10,14 +10,23 @@ namespace qt {
 AppRole appRole() {
 #ifdef APP_ROLE_ADMIN
   return AppRole::Admin;
+#elif defined(APP_ROLE_DOCTOR)
+  return AppRole::Doctor;
 #else
   return AppRole::Patient;
 #endif
 }
 
-const char* roleName() { return isAdmin() ? "管理端" : "患者端"; }
+shared::PeerRole sharedRole() {
+  if (isAdmin()) return shared::ROLE_ADMIN;
+  if (isDoctor()) return shared::ROLE_DOCTOR;
+  return shared::ROLE_PATIENT;
+}
+
+const char* roleName() { return shared::roleText(sharedRole()); }
 
 bool pageEnabled(int page) {
+  if (isDoctor()) return page == PAGE_QUEUE || page == PAGE_CLINICIAN_ROSTER;
   if (isAdmin()) {
     // 管理端：查医生、预约总览与管理、排班与停诊、叫号、路线、数据总览
     switch (page) {

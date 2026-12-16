@@ -41,6 +41,7 @@
 
 #include "page_about.h"
 #include "page_booking.h"
+#include "page_clinician.h"
 #include "page_doctor.h"
 #include "page_home.h"
 #include "page_manage.h"
@@ -124,16 +125,17 @@ MainWindow::~MainWindow() {
 void MainWindow::buildPages() {
   // pages_ 的下标就是 Page 枚举，本角色用不到的页面留 nullptr。
   pages_ = QVector<PageBase*>(PAGE_COUNT, nullptr);
-  pages_[PAGE_HOME] = new HomePage(this);
-  pages_[PAGE_TRIAGE] = new TriagePage(this);
-  pages_[PAGE_DOCTOR] = new DoctorPage(this);
-  pages_[PAGE_BOOK] = new BookingPage(this);
-  pages_[PAGE_MANAGE] = new ManagePage(this);
-  pages_[PAGE_SCHEDULE] = new SchedulePage(this);
-  pages_[PAGE_ROUTE] = new RoutePage(this);
-  pages_[PAGE_QUEUE] = new QueuePage(this);
-  pages_[PAGE_REGISTRY] = new RegistryPage(this);
-  pages_[PAGE_ABOUT] = new AboutPage(this);
+  if (pageEnabled(PAGE_HOME)) pages_[PAGE_HOME] = new HomePage(this);
+  if (pageEnabled(PAGE_TRIAGE)) pages_[PAGE_TRIAGE] = new TriagePage(this);
+  if (pageEnabled(PAGE_DOCTOR)) pages_[PAGE_DOCTOR] = new DoctorPage(this);
+  if (pageEnabled(PAGE_BOOK)) pages_[PAGE_BOOK] = new BookingPage(this);
+  if (pageEnabled(PAGE_MANAGE)) pages_[PAGE_MANAGE] = new ManagePage(this);
+  if (pageEnabled(PAGE_SCHEDULE)) pages_[PAGE_SCHEDULE] = new SchedulePage(this);
+  if (pageEnabled(PAGE_ROUTE)) pages_[PAGE_ROUTE] = new RoutePage(this);
+  if (pageEnabled(PAGE_QUEUE)) pages_[PAGE_QUEUE] = new QueuePage(this);
+  if (pageEnabled(PAGE_REGISTRY)) pages_[PAGE_REGISTRY] = new RegistryPage(this);
+  if (pageEnabled(PAGE_ABOUT)) pages_[PAGE_ABOUT] = new AboutPage(this);
+  if (pageEnabled(PAGE_CLINICIAN_ROSTER)) pages_[PAGE_CLINICIAN_ROSTER] = new ClinicianRosterPage(this);
 
   groups_.clear();
   groupLabels_.clear();
@@ -179,9 +181,12 @@ void MainWindow::buildPages() {
     addGroup("预约", {PAGE_BOOK, PAGE_DOCTOR});
     addGroup("候诊", {PAGE_QUEUE});
     addGroup("我的", {PAGE_MANAGE, PAGE_ROUTE});
+  } else if (isDoctor()) {
+    addGroup("接诊队列", {PAGE_QUEUE});
+    addGroup("我的排班", {PAGE_CLINICIAN_ROSTER});
   } else {
     // 按实际就诊流程排列：来院 → 叫号 → 排班 → 患者 → 资源 → 系统
-    addGroup("今日候诊", {PAGE_QUEUE});
+    addGroup("全院候诊", {PAGE_QUEUE});
     addGroup("排班管理", {PAGE_SCHEDULE});
     addGroup("患者服务", {PAGE_MANAGE, PAGE_REGISTRY});
     addGroup("资源导航", {PAGE_DOCTOR, PAGE_ROUTE});
@@ -316,8 +321,12 @@ void MainWindow::buildToolBar() {
   bar->setMovable(false);
   bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
 
-  auto* brand = new QLabel(isPatient() ? QStringLiteral("门诊服务  ·  %1").arg(patientName(db(), state().patient))
-                                       : QStringLiteral("门诊管理"), bar);
+  QString heading = QStringLiteral("门诊管理");
+  if (isPatient())
+    heading = QStringLiteral("门诊服务  ·  %1").arg(patientName(db(), state().patient));
+  if (isDoctor())
+    heading = QStringLiteral("医生工作台  ·  %1").arg(doctorName(db(), staffDoctorId(db())));
+  auto* brand = new QLabel(heading, bar);
   brand->setTextFormat(Qt::PlainText);
   brand->setStyleSheet(QStringLiteral("font-weight:600; font-size:16px; color:#214c39;"));
   bar->addWidget(brand);
@@ -397,6 +406,7 @@ void MainWindow::buildAdminNav() {
   navDock_->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
 
   nav_ = new QListWidget(navDock_);
+  nav_->setObjectName(QStringLiteral("staffNavigation"));
   for (int k = 0; k < groupLabels_.size(); ++k) nav_->addItem(groupLabels_[k]);
   nav_->setCurrentRow(0);
   nav_->setMinimumWidth(155);
@@ -441,6 +451,7 @@ void MainWindow::buildLogDock() {
 
 void MainWindow::buildStatusBar() {
   statusData_ = new QLabel(this);
+  statusData_->setObjectName(QStringLiteral("sharedStatus"));
   statusPage_ = new QLabel(this);
   statusPage_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   statusPage_->setTextFormat(Qt::PlainText);
@@ -459,6 +470,7 @@ void MainWindow::onNavGroup(int groupIndex) {
 }
 
 void MainWindow::onReloadData() {
+  if (!isAdmin()) return;
   if (shared::alivePeers() > 0) {
     QMessageBox::information(this, QStringLiteral("暂不能重载"),
         QStringLiteral("请先关闭其他使用同一目录的窗口，避免重载后登录身份或预约发生变化。"));
@@ -551,18 +563,21 @@ void MainWindow::onShowAboutDialog() {
 //  状态栏摘要
 // =============================================================================
 void MainWindow::updateStatusSummary() {
-  Hospital& h = db();
+  shared::Lock lock;
+  const Hospital& h = db();
   if (statusData_) {
     QString mode;
     if (shared::isOpen()) {
       const int peers = shared::alivePeers();
       if (peers > 0) {
-        uint32_t pid = 0, role = 0;
-        shared::peerInfo(0, &pid, &role);
-        mode = QStringLiteral("[共享 · 对端 %1 个：%2 · 写计数 %3] ")
-                   .arg(peers)
-                   .arg(QString::fromUtf8(shared::roleText(role)))
-                   .arg(shared::generation());
+        QStringList online;
+        for (int i = 0; i < peers; ++i) {
+          uint32_t pid = 0, role = 0;
+          if (shared::peerInfo(i, &pid, &role))
+            online.append(QString::fromUtf8(shared::roleText(role)));
+        }
+        online.removeDuplicates();
+        mode = QStringLiteral("[共享 · %1 个对端 · %2] ").arg(peers).arg(online.join(QStringLiteral(" / ")));
       } else if (shared::hasStalePeer()) {
         mode = QStringLiteral("[共享 · 对端异常退出 · 写计数 %1] ")
                    .arg(shared::generation());
@@ -572,8 +587,9 @@ void MainWindow::updateStatusSummary() {
     } else {
       mode = QStringLiteral("[单进程] ");
     }
-    statusData_->setText(isPatient() ? mode : mode + QStringLiteral("科室 %1 · 医生 %2 · 患者 %3    ")
-        .arg(h.depts.size()).arg(h.doctors.size()).arg(h.patients.size()));
+    if (isAdmin())
+      mode += QStringLiteral("科室 %1 · 医生 %2 · 患者 %3").arg(h.depts.size()).arg(h.doctors.size()).arg(h.patients.size());
+    statusData_->setText(mode);
   }
 }
 

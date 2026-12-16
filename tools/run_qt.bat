@@ -1,10 +1,13 @@
 @echo off
 setlocal
 cd /d "%~dp0.." || exit /b 1
-rem Usage: tools\run_qt.bat [admin|patient] [--single|--shared|--shots] ["directory"]
+rem Usage: tools\run_qt.bat [admin|doctor|patient] [--single|--shared|--shots] ["directory"]
 set "ROLE=patient"
 if /I "%~1"=="admin" (
     set "ROLE=admin"
+    shift
+) else if /I "%~1"=="doctor" (
+    set "ROLE=doctor"
     shift
 ) else if /I "%~1"=="patient" (
     shift

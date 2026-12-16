@@ -1,5 +1,5 @@
 ﻿/* =============================================================================
- *  login_dialog.cpp  —  患者端登录
+ *  login_dialog.cpp  —  患者与医生登录
  * ========================================================================== */
 #include "login_dialog.h"
 
@@ -12,28 +12,32 @@
 
 #include "model.h"
 #include "qt_common.h"
+#include "qt_role.h"
 #include "qt_state.h"
 #include "qt_widgets.h"
 
 namespace qt {
 
 LoginDialog::LoginDialog(QWidget* parent) : QDialog(parent) {
-  setWindowTitle(QStringLiteral("患者登录"));
+  setWindowTitle(isDoctor() ? QStringLiteral("医生登录") : QStringLiteral("患者登录"));
   setMinimumWidth(420);
 
   auto* layout = new QVBoxLayout(this);
 
-  auto* title = new QLabel(QStringLiteral("医院门诊预约与智能导诊系统"), this);
+  auto* title = new QLabel(isDoctor() ? QStringLiteral("门诊接诊工作台")
+                                    : QStringLiteral("医院门诊预约与智能导诊系统"), this);
   title->setStyleSheet(QStringLiteral("font-size:18px;font-weight:bold;color:#20382d;"));
   layout->addWidget(title);
 
-  layout->addWidget(makeHint(QStringLiteral(
-      "请输入您在医院的登记姓名。若还未建档，请先到医院服务台登记（由管理端录入）。")));
+  layout->addWidget(makeHint(isDoctor()
+      ? QStringLiteral("输入管理端分配的医生编号，查看本人排班和候诊队列。")
+      : QStringLiteral("请输入您在医院的登记姓名。若还未建档，请先到医院服务台登记（由管理端录入）。")));
 
   auto* row = new QHBoxLayout();
-  row->addWidget(new QLabel(QStringLiteral("姓名："), this));
+  row->addWidget(new QLabel(isDoctor() ? QStringLiteral("医生编号") : QStringLiteral("姓名："), this));
   nameEdit_ = new QLineEdit(this);
-  nameEdit_->setPlaceholderText(QStringLiteral("如 张伟"));
+  nameEdit_->setObjectName(QStringLiteral("identityInput"));
+  nameEdit_->setPlaceholderText(isDoctor() ? QStringLiteral("如 D1") : QStringLiteral("如 张伟"));
   nameEdit_->setMinimumWidth(200);
   row->addWidget(nameEdit_, 1);
   layout->addLayout(row);
@@ -64,6 +68,19 @@ LoginDialog::LoginDialog(QWidget* parent) : QDialog(parent) {
 void LoginDialog::onLogin() {
   Hospital& h = db();
   const QString name = nameEdit_->text().trimmed();
+  if (isDoctor()) {
+    shared::Lock lock;
+    const QByteArray code = name.toUtf8();
+    if (code.isEmpty() || h.findDoctor(code.constData()) < 0) {
+      tipLabel_->setText(code.isEmpty() ? QStringLiteral("请输入医生编号。")
+                                        : QStringLiteral("找不到该编号，请向管理端核对。"));
+      nameEdit_->setFocus();
+      return;
+    }
+    state().staffDoctorCode = code;
+    accept();
+    return;
+  }
   if (name.isEmpty()) {
     tipLabel_->setText(QStringLiteral("<span style='color:#9b342f;'>请输入姓名</span>"));
     nameEdit_->setFocus();

@@ -5,7 +5,7 @@ rem
 rem  Usage (from anywhere):  tools\deploy_qt.bat
 rem
 rem  Why this is needed:
-rem    patient.exe and admin.exe are linked against Qt6Core/Gui/Widgets. When you
+rem    All three Qt programs are linked against Qt6Core/Gui/Widgets. When you
 rem    double-click them from Explorer, Windows does NOT have Qt's bin directory
 rem    on PATH, so the loader fails with:
 rem        "Cannot find Qt6Widgets.dll"  (0xc0000135)
@@ -35,26 +35,22 @@ if not exist "%WINDEPLOYQT%" (
     echo         Edit QTDIR at the top of this script.
     exit /b 1
 )
-if not exist "%ROOT%\build\patient.exe" (
-    echo [ERROR] patient.exe not found. Build first: tools\build_qt.bat
-    exit /b 1
+for %%R in (patient doctor admin) do (
+    if not exist "%ROOT%\build\%%R.exe" (
+        echo [ERROR] %%R.exe not found. Build first: tools\build_qt.bat
+        exit /b 1
+    )
 )
-
-echo [deploy] patient.exe
-"%WINDEPLOYQT%" --release --no-translations --no-opengl-sw "%ROOT%\build\patient.exe" >nul
-if errorlevel 1 (
-    echo [ERROR] windeployqt failed for patient.exe
-    exit /b 1
-)
-
-echo [deploy] admin.exe
-"%WINDEPLOYQT%" --release --no-translations --no-opengl-sw "%ROOT%\build\admin.exe" >nul
-if errorlevel 1 (
-    echo [ERROR] windeployqt failed for admin.exe
-    exit /b 1
+for %%R in (patient doctor admin) do (
+    echo [deploy] %%R.exe
+    "%WINDEPLOYQT%" --release --no-translations --no-opengl-sw "%ROOT%\build\%%R.exe" >nul
+    if errorlevel 1 (
+        echo [ERROR] windeployqt failed for %%R.exe
+        exit /b 1
+    )
 )
 
 echo.
 echo [OK] Qt runtime deployed into %ROOT%\build
-echo      You can now double-click patient.exe / admin.exe directly.
+echo      You can now double-click patient.exe, doctor.exe or admin.exe directly.
 exit /b 0

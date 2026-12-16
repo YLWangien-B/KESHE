@@ -1,5 +1,5 @@
 ﻿/* =============================================================================
- *  login_dialog.h  —  患者端登录
+ *  login_dialog.h  —  患者与医生登录
  *
  *  账户体系的分工（按需求）：
  *      · **注册由医院完成** —— 管理端「人员管理」页登记患者（已有），
@@ -28,7 +28,7 @@ class LoginDialog : public QDialog {
  public:
   explicit LoginDialog(QWidget* parent = nullptr);
 
-  // 便捷入口：弹出登录框，成功返回 true（并把当前患者写进 state()）
+  // 登录成功后绑定患者身份或医生编号。
   static bool runLogin(QWidget* parent = nullptr);
 
  private Q_SLOTS:

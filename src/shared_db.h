@@ -107,7 +107,7 @@ constexpr int kOpLogSize = 256;
 // 就认为它已经不在（正常退出会主动清掉自己的槽）。
 struct PeerSlot {
   uint32_t pid;       // 0 表示空位
-  uint32_t role;      // 1=患者端 2=管理端 3=字符界面
+  uint32_t role;      // 见 PeerRole
   uint32_t lastSeen;  // time_t，最后一次心跳
   uint32_t reserved;
 };
@@ -166,7 +166,7 @@ bool join(uint32_t role);
 void beat();
 void leave();
 
-enum PeerRole { ROLE_NONE = 0, ROLE_PATIENT = 1, ROLE_ADMIN = 2, ROLE_CONSOLE = 3 };
+enum PeerRole { ROLE_NONE = 0, ROLE_PATIENT = 1, ROLE_ADMIN = 2, ROLE_CONSOLE = 3, ROLE_DOCTOR = 4 };
 const char* roleText(uint32_t role);
 
 // 当前有几个「活着的对端」（不含自己）

@@ -3,7 +3,7 @@
  *
  *  队列用环形队列实现，四个动作全部走 service_queue.h 的 Queue 类。
  *
- *  两端界面不同（见 page_queue.h 的说明）：
+ *  管理端选择任意医生，医生端仅显示当前医生的队列。
  *    管理端 = 完整队列管理（选患者、选医生、签到、叫号、过号、完成）
  *    患者端 = 「我的候诊」卡片（只看自己的预约与排队状态，只有一个签到按钮）
  * ========================================================================== */
@@ -43,43 +43,62 @@ const Waiting* findWaiting(const Hospital& h, int patient, int doctor) {
 QueuePage::QueuePage(QWidget* parent) : PageBase(parent) {
   auto* layout = new QVBoxLayout(this);
 
-  layout->addWidget(makePageTitle(QStringLiteral("候诊队列")));
+  layout->addWidget(makePageTitle(isDoctor() ? QStringLiteral("接诊队列")
+                                            : QStringLiteral("候诊队列")));
 
-  if (isAdmin()) {
+  if (!isPatient()) {
     // ---------------------------------------------------------------------
     //  管理端：完整队列管理
     // ---------------------------------------------------------------------
-    layout->addWidget(makeHint(QStringLiteral(
-        "选医生查看队伍。叫号后可完成就诊或记录过号，连续两次过号将重新排到队尾。")));
+    if (isDoctor()) {
+      clinic_ = makeHint(QString());
+      clinic_->setTextFormat(Qt::PlainText);
+      layout->addWidget(clinic_);
+    }
+    summary_ = makeHint(QString());
+    if (isDoctor()) {
+      summary_->setMargin(12);
+      summary_->setStyleSheet(QStringLiteral(
+          "background:#e9f0e9; border:1px solid #d7e3d9; border-radius:6px; color:#2c4839; font-size:15px;"));
+      layout->addWidget(summary_);
+    } else {
+      layout->addWidget(makeHint(QStringLiteral(
+          "叫号后可完成就诊或记录过号，连续两次过号将重新排到队尾。")));
+    }
 
     // 这里**不放患者下拉框**：这一页是"医生看自己的候诊队伍"，
     // 到底谁在队伍里由队列表本身说明；需要替某个患者签到时，
     // 点「患者签到…」会弹出候选列表（只列该医生名下已预约未签到的人）。
     auto* row = new QHBoxLayout();
-    row->addWidget(new QLabel(QStringLiteral("医生："), this));
-    doctorCombo_ = new QComboBox(this);
-    doctorCombo_->setMinimumWidth(200);
-    row->addWidget(doctorCombo_);
+    row->setSpacing(8);
+    if (isAdmin()) {
+      row->addWidget(new QLabel(QStringLiteral("医生："), this));
+      doctorCombo_ = new QComboBox(this);
+      doctorCombo_->setMinimumWidth(200);
+      row->addWidget(doctorCombo_);
+      connect(doctorCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+              &QueuePage::onDoctorChanged);
+    }
 
-    auto* inBtn = new QPushButton(QStringLiteral("患者签到…"), this);
-    inBtn->setDefault(true);
-    row->addWidget(inBtn);
+    staffCheckIn_ = new QPushButton(QStringLiteral("患者签到…"), this);
+    row->addWidget(staffCheckIn_);
     callBtn_ = new QPushButton(QStringLiteral("叫下一位"), this);
     callBtn_->setObjectName(QStringLiteral("primary"));
     row->addWidget(callBtn_);
     passBtn_ = new QPushButton(QStringLiteral("过号处理"), this);
+    passBtn_->setToolTip(QStringLiteral("连续两次过号后，患者重新排到队尾"));
     row->addWidget(passBtn_);
     finishBtn_ = new QPushButton(QStringLiteral("就诊完成"), this);
+    if (isDoctor()) finishBtn_->setObjectName(QStringLiteral("primary"));
     row->addWidget(finishBtn_);
 
     row->addStretch(1);
     layout->addLayout(row);
 
-    // 统计单独一行 —— 放在按钮行末尾会被挤成竖排（加复选框之后尤其明显）
-    summary_ = makeHint(QString());
-    layout->addWidget(summary_);
+    if (isAdmin()) layout->addWidget(summary_);
 
     table_ = new QTableWidget(this);
+    table_->setObjectName(QStringLiteral("staffQueue"));
     setupReadOnlyTable(table_, 0, 6,
                        {QStringLiteral("排队号"), QStringLiteral("患者"), QStringLiteral("状态"),
                         QStringLiteral("已叫号"), QStringLiteral("前面还有"),
@@ -90,14 +109,16 @@ QueuePage::QueuePage(QWidget* parent) : PageBase(parent) {
     table_->setColumnWidth(3, 90);
     table_->setColumnWidth(4, 100);
     table_->setColumnWidth(5, 100);
+    if (isDoctor()) {
+      table_->horizontalHeader()->setStretchLastSection(false);
+      table_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    }
     layout->addWidget(table_, 1);
 
-    connect(inBtn, &QPushButton::clicked, this, &QueuePage::onCheckIn);
+    connect(staffCheckIn_, &QPushButton::clicked, this, &QueuePage::onCheckIn);
     connect(callBtn_, &QPushButton::clicked, this, &QueuePage::onCallNext);
     connect(passBtn_, &QPushButton::clicked, this, &QueuePage::onPass);
     connect(finishBtn_, &QPushButton::clicked, this, &QueuePage::onFinish);
-    connect(doctorCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            &QueuePage::onDoctorChanged);
     return;
   }
 
@@ -160,13 +181,13 @@ QueuePage::QueuePage(QWidget* parent) : PageBase(parent) {
 //  刷新
 // =============================================================================
 void QueuePage::refreshPage() {
-  if (!isAdmin()) {
+  if (isPatient()) {
     fillMyBookings();
     updateMyQueueStatus();
     return;
   }
 
-  rebuildDoctorCombo();
+  if (isAdmin()) rebuildDoctorCombo();
   fillQueueTable();
 }
 
@@ -176,6 +197,7 @@ void QueuePage::refreshPage() {
 // 医生下拉框：列出全部医生。这一页不需要先选患者 ——
 // 选医生就能看该医生的候诊队伍并叫号；替患者签到时再单独选人。
 void QueuePage::rebuildDoctorCombo() {
+  shared::Lock lock;
   Hospital& h = db();
   QtState& st = state();
   const int keepD = st.doctor;
@@ -199,19 +221,32 @@ void QueuePage::rebuildDoctorCombo() {
 }
 
 void QueuePage::onDoctorChanged(int) {
+  if (!doctorCombo_) return;
   if (doctorCombo_->count() > 0) state().doctor = doctorCombo_->currentData().toInt();
   fillQueueTable();
 }
 
-void QueuePage::fillQueueTable() {
-  Hospital& h = db();
-  const int doctor = doctorCombo_->count() > 0 ? doctorCombo_->currentData().toInt() : -1;
-  if (doctor < 0) return;
+int QueuePage::queueDoctor(const Hospital& h) const {
+  if (isDoctor()) return staffDoctorId(h);
+  if (!doctorCombo_ || doctorCombo_->count() == 0) return -1;
+  const int doctor = doctorCombo_->currentData().toInt();
+  return doctor >= 0 && doctor < h.doctors.size() ? doctor : -1;
+}
 
+void QueuePage::fillQueueTable() {
   shared::Lock lock;
+  const Hospital& h = db();
+  const int doctor = queueDoctor(h);
+  if (clinic_) {
+    clinic_->setText(doctor < 0 ? QStringLiteral("当前医生编号不可用，请向管理端核对。")
+        : QStringLiteral("%1  ·  %2  ·  %3")
+              .arg(doctorLabel(h, doctor), deptName(h, h.doctors[doctor].dept),
+                   roomLabel(h, h.doctors[doctor].room)));
+  }
+  staffCheckIn_->setEnabled(doctor >= 0);
   QVector<int> order;
   for (int i = 0; i < h.waiting.size(); ++i)
-    if (h.waiting.at(i).doctor == doctor) order.append(i);
+    if (doctor >= 0 && h.waiting.at(i).doctor == doctor) order.append(i);
 
   const bool called = !order.isEmpty() && h.waiting.at(order.first()).calledCount > 0;
   callBtn_->setEnabled(!order.isEmpty() && !called);
@@ -222,7 +257,7 @@ void QueuePage::fillQueueTable() {
     const Waiting& w = h.waiting.at(order[r]);
     const int callCount = w.calledCount;
     QString status;
-    QColor color(0xC8, 0xCE, 0xD6);
+    QColor color(0x5B, 0x68, 0x5F);
     if (callCount == 0) {
       status = QStringLiteral("等待中");
     } else if (callCount == 1) {
@@ -234,7 +269,7 @@ void QueuePage::fillQueueTable() {
     }
     const QStringList cells = {
         QString::number(w.queueNo),
-        patientLabel(h, w.patient),
+        isAdmin() ? patientLabel(h, w.patient) : patientName(h, w.patient),
         status,
         QString::number(callCount),
         QString::number(Queue::waitingAhead(h, w.patient, doctor)),
@@ -256,8 +291,10 @@ void QueuePage::fillQueueTable() {
       QStringLiteral("%1 %2 号 · %3").arg(called ? QStringLiteral("已叫到") : QStringLiteral("下一位"))
           .arg(h.waiting.at(order.first()).queueNo)
           .arg(patientName(h, h.waiting.at(order.first()).patient).toHtmlEscaped());
-  summary_->setText(QStringLiteral("<b style='color:#2d644e'>%1</b>　　 本诊室 %2 人　 /　 全院 %3 人")
-                        .arg(head).arg(order.size()).arg(h.waiting.size()));
+  QString summary = QStringLiteral("<b style='color:#2d644e'>%1</b>　 本诊室 %2 人")
+                        .arg(head).arg(order.size());
+  if (isAdmin()) summary += QStringLiteral("　/　全院 %1 人").arg(h.waiting.size());
+  summary_->setText(summary);
 }
 
 // =============================================================================
@@ -431,41 +468,45 @@ void QueuePage::onCheckIn() {
   int doctor = -1;
   int booking = -1;
 
-  if (isAdmin()) {
-    // 管理端：先确定医生，再从「该医生名下已预约、且还没签到」的患者里选一个
-    doctor = doctorCombo_->count() > 0 ? doctorCombo_->currentData().toInt() : -1;
+  if (!isPatient()) {
+    QStringList items;
+    QVector<int> candidates;
+    QVector<int> patients;
+    QString clinician;
+    {
+      shared::Lock lock;
+      doctor = queueDoctor(h);
+      if (doctor >= 0) {
+        clinician = doctorName(h, doctor);
+        for (int i = 0; i < h.bookings.size(); ++i) {
+          const Booking& b = h.bookings[i];
+          if (b.doctor != doctor || b.status != BOOKED) continue;
+          if (Queue::isWaiting(h, b.patient, doctor)) continue;
+          candidates.append(i);
+          patients.append(b.patient);
+          items << QStringLiteral("%1 · %2 · %3")
+                       .arg(QString::fromUtf8(b.ticket), patientName(h, b.patient),
+                            timeText(b.day, b.slot));
+        }
+      }
+    }
     if (doctor < 0) {
-      notifier().warn(QStringLiteral("请先选择医生"));
+      notifier().warn(QStringLiteral("当前没有可操作的医生队列"));
       return;
     }
-
-    QStringList items;
-    QVector<int> cand;
-    for (int i = 0; i < h.bookings.size(); ++i) {
-      const Booking& b = h.bookings[i];
-      if (b.doctor != doctor || b.status != BOOKED) continue;
-      if (Queue::isWaiting(h, b.patient, doctor)) continue;  // 已经在队里了
-      cand.append(i);
-      items << QStringLiteral("%1 · %2 %3")
-                   .arg(QString::fromUtf8(b.ticket), patientName(h, b.patient),
-                        QStringLiteral("%1%2").arg(dayText(b.day), slotText(b.slot)));
-    }
-    if (cand.isEmpty()) {
-      notifier().warn(QStringLiteral("%1 名下没有「已预约且未签到」的患者")
-                          .arg(doctorName(h, doctor)));
+    if (candidates.isEmpty()) {
+      notifier().warn(QStringLiteral("%1 名下没有待签到的预约").arg(clinician));
       return;
     }
     bool ok = false;
     const QString chosen = QInputDialog::getItem(
-        this, QStringLiteral("患者签到"),
-        QStringLiteral("选择要为哪位患者签到（只列 %1 名下已预约未签到的）：")
-            .arg(doctorName(h, doctor)),
+        this, QStringLiteral("患者签到"), QStringLiteral("选择 %1 名下的待签到预约").arg(clinician),
         items, 0, false, &ok);
     if (!ok) return;
     const int pos = items.indexOf(chosen);
     if (pos < 0) return;
-    booking = cand[pos];
-    patient = h.bookings[booking].patient;
+    booking = candidates[pos];
+    patient = patients[pos];
   } else {
     // 患者端：用当前选中的那条预约的医生
     patient = state().patient;
@@ -478,7 +519,9 @@ void QueuePage::onCheckIn() {
     doctor = item->data(Qt::UserRole + 1).toInt();
   }
 
-  if (doctor < 0 || patient < 0 || booking < 0) return;
+  shared::Lock lock;
+  if (doctor < 0 || patient < 0 || booking < 0 ||
+      (isDoctor() && doctor != queueDoctor(h))) return;
   const QueueResult r = Queue::checkIn(h, patient, doctor, booking);
   if (r == QUEUE_BAD_TICKET) {
     notifier().warn(QStringLiteral("该预约已变更，请确认最新凭证后重新签到"));
@@ -505,12 +548,7 @@ void QueuePage::onCheckIn() {
       break;
   }
 
-  if (isAdmin())
-    fillQueueTable();
-  else {
-    fillMyBookings();
-    updateMyQueueStatus();
-  }
+  refreshPage();
 }
 
 // =============================================================================
@@ -518,7 +556,8 @@ void QueuePage::onCheckIn() {
 // =============================================================================
 void QueuePage::onCallNext() {
   Hospital& h = db();
-  const int doctor = doctorCombo_->currentData().toInt();
+  shared::Lock lock;
+  const int doctor = queueDoctor(h);
   if (doctor < 0) return;
 
   int patient = -1;
@@ -541,19 +580,6 @@ void QueuePage::onCallNext() {
       break;
   }
   fillQueueTable();
-
-  // 把被叫到的那一行选中，医生接着点「就诊完成」时不会选错人
-  if (patient >= 0) {
-    int row = 0;
-    for (int i = 0; i < h.waiting.size(); ++i) {
-      if (h.waiting.at(i).doctor != doctor) continue;
-      if (h.waiting.at(i).patient == patient) {
-        table_->selectRow(row);
-        break;
-      }
-      ++row;
-    }
-  }
 }
 
 // 只处理屏幕上已经叫到的队首。另一端刚有操作时，不把点击应用到下一位。
@@ -572,10 +598,11 @@ int QueuePage::selectedQueuePatient(int doctor) const {
 
 void QueuePage::onPass() {
   Hospital& h = db();
-  const int doctor = doctorCombo_->currentData().toInt();
   shared::Lock lock;
+  const int doctor = queueDoctor(h);
+  if (doctor < 0) return;
   const int patient = selectedQueuePatient(doctor);
-  if (doctor < 0 || patient < 0) {
+  if (patient < 0) {
     notifier().warn(QStringLiteral("请先在队列表里选中一位患者，或先叫号"));
     return;
   }
@@ -593,10 +620,11 @@ void QueuePage::onPass() {
 
 void QueuePage::onFinish() {
   Hospital& h = db();
-  const int doctor = doctorCombo_->currentData().toInt();
   shared::Lock lock;
+  const int doctor = queueDoctor(h);
+  if (doctor < 0) return;
   const int patient = selectedQueuePatient(doctor);
-  if (doctor < 0 || patient < 0) {
+  if (patient < 0) {
     notifier().warn(QStringLiteral("请先在队列表里选中一位患者，或先叫号"));
     return;
   }
