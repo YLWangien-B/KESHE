@@ -3,7 +3,10 @@
  * ========================================================================== */
 #include "qt_common.h"
 
+#include <QComboBox>
 #include <QStringList>
+
+#include "service_queue.h"
 
 namespace qt {
 
@@ -13,21 +16,20 @@ static QString u8(const char* s) { return QString::fromUtf8(s); }
 
 VisitFocus nextVisit(const Hospital& h, int patient) {
   VisitFocus result;
-  int best = kMaxDay * kMaxSlot * 3;
+  int bestPriority = 4;
+  int bestTime = 0;
+  const int today = ClinicCalendar::today();
   for (int i = 0; i < h.bookings.size(); ++i) {
     const auto& b = h.bookings[i];
     if (b.patient != patient || b.status != BOOKED) continue;
-    const Waiting* waiting = nullptr;
-    if (h.visits.checkedIn[i]) {
-      for (int j = 0; j < h.waiting.size(); ++j) {
-        const auto& entry = h.waiting.at(j);
-        if (entry.patient == patient && entry.doctor == b.doctor) { waiting = &entry; break; }
-      }
-    }
-    const int priority = waiting ? (waiting->calledCount ? 0 : 1) : 2;
-    const int order = priority * kMaxDay * kMaxSlot + b.day * kMaxSlot + b.slot;
-    if (order < best) {
-      best = order;
+    const Waiting* waiting = Queue::waitingFor(h, i);
+    const bool past = ClinicCalendar::dated(b.day) && b.day < today;
+    if (past) waiting = nullptr;
+    const int priority = past ? 3 : waiting ? (waiting->calledCount ? 0 : 1) : 2;
+    const int order = b.day * kMaxSlot + b.slot;
+    if (priority < bestPriority || (priority == bestPriority && order < bestTime)) {
+      bestPriority = priority;
+      bestTime = order;
       result = {i, waiting};
     }
   }
@@ -68,9 +70,31 @@ QString roomLabel(const Hospital& h, int room) {
   return u8(h.rooms[room].code) + QStringLiteral("  ") + u8(h.rooms[room].name);
 }
 
+QDate clinicDate(int day) {
+  return QDate(1970, 1, 1).addDays(day - ClinicCalendar::kFirstDate);
+}
+
+void fillCalendarWeeks(QComboBox* combo, int visibleDay) {
+  const int today = ClinicCalendar::today();
+  const QSignalBlocker block(combo);
+  if (combo->count() == 0 || combo->itemData(0).toInt() != today) {
+    combo->clear();
+    for (int first = today; first < today + ClinicCalendar::kDays; first += kMaxDay) {
+      combo->addItem(QStringLiteral("%1 – %2")
+                         .arg(clinicDate(first).toString(QStringLiteral("MM/dd")),
+                              clinicDate(first + kMaxDay - 1).toString(QStringLiteral("MM/dd"))), first);
+    }
+  }
+  const int offset = visibleDay - today;
+  combo->setCurrentIndex(offset >= 0 && offset < ClinicCalendar::kDays ? offset / kMaxDay : 0);
+}
+
 QString dayText(int day) {
   static const char* kNames[] = {"周一", "周二", "周三", "周四", "周五", "周六", "周日"};
-  return (day >= 0 && day < kMaxDay) ? u8(kNames[day]) : QStringLiteral("??");
+  if (!ClinicCalendar::validDay(day)) return QStringLiteral("未知日期");
+  const auto weekday = u8(kNames[ClinicCalendar::weekday(day)]);
+  if (!ClinicCalendar::dated(day)) return weekday;
+  return clinicDate(day).toString(QStringLiteral("MM/dd")) + QLatin1Char(' ') + weekday;
 }
 
 QString slotText(int slot) {
@@ -78,7 +102,10 @@ QString slotText(int slot) {
   return (slot >= 0 && slot < kMaxSlot) ? u8(kNames[slot]) : QStringLiteral("??");
 }
 
-QString timeText(int day, int slot) { return dayText(day) + slotText(slot); }
+QString timeText(int day, int slot) {
+  if (!ClinicCalendar::dated(day)) return dayText(day) + slotText(slot);
+  return clinicDate(day).toString(Qt::ISODate) + QLatin1Char(' ') + slotText(slot);
+}
 
 QString floorText(int floor) {
   static const char* kNames[] = {"门诊楼1层", "门诊楼2层", "内科楼1层", "内科楼2层"};
@@ -95,8 +122,8 @@ QStringList titleList() {
 // -----------------------------------------------------------------------------
 SlotState slotState(Hospital& h, int doctor, int day, int slot) {
   if (doctor < 0 || doctor >= h.doctors.size()) return SLOT_NONE;
-  if (!h.hasSchedule(doctor, day, slot)) return SLOT_NONE;
-  const ScheduleSlot& s = h.slot(doctor, day, slot);
+  const auto s = h.scheduleAt(doctor, day, slot);
+  if (!s.assigned) return SLOT_NONE;
   if (s.stopped) return SLOT_STOPPED;
   const int left = s.quota - s.booked;
   if (left <= 0) return SLOT_FULL;

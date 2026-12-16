@@ -2,6 +2,7 @@
 
 #include "qt_widgets.h"
 
+class QComboBox;
 class QLabel;
 class QTableWidget;
 
@@ -13,6 +14,7 @@ class ClinicianRosterPage : public PageBase {
   void refreshPage() override;
 
  private:
+  QComboBox* weeks_ = nullptr;
   QLabel* identity_ = nullptr;
   QLabel* summary_ = nullptr;
   QTableWidget* roster_ = nullptr;

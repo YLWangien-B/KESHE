@@ -14,6 +14,7 @@
  * ========================================================================== */
 #pragma once
 
+#include "clinic_calendar.h"
 #include "ds.h"
 
 // ------------------------------- 容量上限 -------------------------------
@@ -94,7 +95,7 @@ struct Booking {
   char ticket[16];  // 预约凭证号，如 TK0001
   int patient;
   int doctor;
-  int day;
+  int day;  // 0..6 为旧教学周，其余为实际日期的日序
   int slot;
   int status;
   int rated;  // 是否已评价（0/1）。一张预约只能评一次 —— 扩展要求第 3 条
@@ -124,6 +125,24 @@ struct VisitState {
   RingQueue<BookingNotice, kMaxBook> notices;
   unsigned serial = 0;
   unsigned readThrough[kMaxPatient]{};
+};
+
+// 每个日期只保存手工变更。日历滚动时，槽仍须核对日期键才能复用。
+struct DailyChange {
+  int quota = 0;  // 0 表示沿用星期模板
+  int version = 0;
+  bool stopped = false;
+};
+
+struct CalendarDay {
+  int day = 0;
+  DailyChange changes[kMaxDoctor][ClinicCalendar::kSlots]{};
+};
+
+struct DatedVisits {
+  CalendarDay days[ClinicCalendar::kDays]{};
+  int bookingVersion[kMaxBook]{};
+  int queueNo[kMaxBook]{};
 };
 
 // ================================ 数据总库 ================================
@@ -162,16 +181,30 @@ class Hospital {
 
   // 只在旧布局末尾追加，shared_db.cpp 能原样保留第 4 版已有的数据。
   VisitState visits;
+  DatedVisits datedVisits;
+
+  // 排队号在一位医生当前队列中唯一，关联到恰好一张签到凭证。
+  int waitingBooking(const Waiting& w) const {
+    for (int i = 0; i < bookings.size(); ++i) {
+      const auto& b = bookings[i];
+      if (visits.checkedIn[i] && datedVisits.queueNo[i] == w.queueNo &&
+          b.patient == w.patient && b.doctor == w.doctor) return i;
+    }
+    return -1;
+  }
 
   // 取消、停诊、换班都要撤掉对应凭证的排队记录，不能影响同医生的另一次预约。
   // 调用前由业务层加锁。
   bool withdrawCheckIn(int index) {
     if (!visits.checkedIn[index]) return false;
+    const auto& b = bookings[index];
+    const int number = datedVisits.queueNo[index];
     visits.checkedIn[index] = false;
-    const Booking& b = bookings[index];
+    datedVisits.queueNo[index] = 0;
     for (int i = 0; i < waiting.size(); ++i) {
-      const Waiting& w = waiting.at(i);
-      if (w.patient == b.patient && w.doctor == b.doctor) return waiting.removeAt(i);
+      const auto& w = waiting.at(i);
+      if (w.queueNo == number && w.patient == b.patient && w.doctor == b.doctor)
+        return waiting.removeAt(i);
     }
     return false;
   }
@@ -187,6 +220,7 @@ class Hospital {
 
   void clear() {
     visits = VisitState{};
+    datedVisits = DatedVisits{};
     depts.clear();
     doctors.clear();
     patients.clear();
@@ -210,20 +244,75 @@ class Hospital {
   int findPatient(const char* code) const { return lookup(patientIndex, code); }
   int findRoom(const char* code) const { return lookup(roomIndex, code); }
 
-  // ---------------------------- 排班槽访问 ----------------------------
-  // 排班是「每位医生一张 日期×时段 二维表」，所以先定位医生，再按下标取槽。
-  // 医生不存在或该时段没排班时，hasSchedule 返回 false。
-  bool hasSchedule(int doctor, int day, int slot) const {
-    if (doctor < 0 || doctor >= doctors.size()) return false;
-    return doctors[doctor].schedule.assigned(day, slot);
+  // 教学周使用文本排班；真实日期按星期取模板，用日期键覆盖停诊与号源。
+  ScheduleSlot scheduleAt(int doctor, int day, int period) const {
+    if (doctor < 0 || doctor >= doctors.size() || !ClinicCalendar::validDay(day) ||
+        period < 0 || period >= kMaxSlot) return {};
+    const auto& base = doctors[doctor].schedule.slot(ClinicCalendar::weekday(day), period);
+    if (!ClinicCalendar::dated(day)) return base.assigned ? base : ScheduleSlot{};
+    ScheduleSlot result{};
+    if (period >= ClinicCalendar::kSlots) return result;
+    result.assigned = base.assigned;
+    result.quota = base.assigned ? base.quota : 0;
+    const auto& row = datedVisits.days[day % ClinicCalendar::kDays];
+    if (row.day == day) {
+      const auto& change = row.changes[doctor][period];
+      if (change.quota) {
+        result.quota = change.quota;
+        result.assigned = true;
+      }
+      result.version = change.version;
+      result.stopped = change.stopped;
+    }
+    for (int i = 0; i < bookings.size(); ++i) {
+      const auto& b = bookings[i];
+      if (b.doctor != doctor || b.day != day || b.slot != period) continue;
+      if (b.status == BOOKED || b.status == FINISHED) ++result.booked;
+      if (datedVisits.bookingVersion[i] > result.version) result.version = datedVisits.bookingVersion[i];
+    }
+    return result;
   }
 
-  ScheduleSlot& slot(int doctor, int day, int slot) { return doctors[doctor].schedule.slot(day, slot); }
+  bool hasSchedule(int doctor, int day, int period) const {
+    return scheduleAt(doctor, day, period).assigned;
+  }
 
-  // 剩余号源；没排班或已停诊都返回 0
-  int remaining(int doctor, int day, int slot) const {
-    if (doctor < 0 || doctor >= doctors.size()) return 0;
-    return doctors[doctor].schedule.remaining(day, slot);
+  // 仅文本装载和教学周计数使用直接槽引用。
+  ScheduleSlot& slot(int doctor, int day, int period) { return doctors[doctor].schedule.slot(day, period); }
+
+  int remaining(int doctor, int day, int period) const {
+    const auto s = scheduleAt(doctor, day, period);
+    return s.assigned && !s.stopped && s.quota > s.booked ? s.quota - s.booked : 0;
+  }
+
+  DailyChange& changeOn(int doctor, int day, int period) {
+    auto& row = datedVisits.days[day % ClinicCalendar::kDays];
+    if (row.day != day) {
+      row = CalendarDay{};
+      row.day = day;
+    }
+    return row.changes[doctor][period];
+  }
+
+  void updateSchedule(int doctor, int day, int period, ScheduleSlot current) {
+    current.version = ++versionClock;
+    if (ClinicCalendar::dated(day)) {
+      changeOn(doctor, day, period) = {current.quota, current.version, current.stopped};
+    } else {
+      slot(doctor, day, period) = current;
+    }
+  }
+
+  void bookingChanged(int index, int delta = 0) {
+    const auto& b = bookings[index];
+    const int version = ++versionClock;
+    if (ClinicCalendar::dated(b.day)) {
+      datedVisits.bookingVersion[index] = version;
+    } else if (hasSchedule(b.doctor, b.day, b.slot)) {
+      auto& current = slot(b.doctor, b.day, b.slot);
+      current.version = version;
+      if (current.booked + delta >= 0) current.booked += delta;
+    }
   }
 
   // ---------------------------- 按名称查找科室 ----------------------------

@@ -33,8 +33,15 @@ void SlotGrid::setDoctor(int doctor) {
   update();
 }
 
+void SlotGrid::setFirstDay(int day) {
+  if (firstDay_ == day) return;
+  firstDay_ = day;
+  hoverDay_ = hoverSlot_ = -1;
+  update();
+}
+
 void SlotGrid::setSelection(int day, int slot) {
-  if (day < 0 || day >= kMaxDay || slot < 0 || slot >= 2) return;
+  if (day < firstDay_ || day >= firstDay_ + kMaxDay || slot < 0 || slot >= 2) return;
   selDay_ = day;
   selSlot_ = slot;
   update();
@@ -57,7 +64,7 @@ bool SlotGrid::cellAt(int x, int y, int* day, int* slot) const {
   for (int d = 0; d < kMaxDay; ++d) {
     for (int s = 0; s < 2; ++s) {
       if (cellRect(d, s).contains(x, y)) {
-        *day = d;
+        *day = firstDay_ + d;
         *slot = s;
         return true;
       }
@@ -70,6 +77,7 @@ void SlotGrid::paintEvent(QPaintEvent*) {
   QPainter p(this);
   p.setRenderHint(QPainter::Antialiasing, true);
 
+  shared::Lock lock;
   Hospital& h = db();
 
   // ---- 顶部表头：周一..周日 ----
@@ -79,7 +87,7 @@ void SlotGrid::paintEvent(QPaintEvent*) {
   p.setPen(QColor(0x40, 0x52, 0x48));
   for (int d = 0; d < kMaxDay; ++d) {
     const QRect r(cellRect(d, 0).x(), 4, cellRect(d, 0).width(), kHeaderH - 6);
-    p.drawText(r, Qt::AlignCenter, dayText(d));
+    p.drawText(r, Qt::AlignCenter, dayText(firstDay_ + d));
   }
 
   // ---- 左侧行标签：上午 / 下午 ----
@@ -94,10 +102,11 @@ void SlotGrid::paintEvent(QPaintEvent*) {
   for (int d = 0; d < kMaxDay; ++d) {
     for (int s = 0; s < 2; ++s) {
       const QRect r = cellRect(d, s);
-      const SlotState st = slotState(h, doctor_, d, s);
+      const int day = firstDay_ + d;
+      const SlotState st = slotState(h, doctor_, day, s);
 
       const bool busy = state().loggedIn && st != SLOT_NONE && st != SLOT_STOPPED &&
-                        BookingOps::sameSlotConflict(h, state().patient, d, s);
+                        BookingOps::sameSlotConflict(h, state().patient, day, s);
       const bool open = st == SLOT_OK || st == SLOT_TIGHT;
       p.setBrush(busy ? QColor("#eee9f4") :
                  st == SLOT_OK ? QColor("#e5efe7") :
@@ -105,8 +114,8 @@ void SlotGrid::paintEvent(QPaintEvent*) {
                  st == SLOT_FULL ? QColor("#f6e5e7") : QColor("#eff1ed"));
 
       // 边框：选中 > 悬停 > 普通
-      const bool selected = (d == selDay_ && s == selSlot_);
-      const bool hovered = (d == hoverDay_ && s == hoverSlot_);
+      const bool selected = (day == selDay_ && s == selSlot_);
+      const bool hovered = (day == hoverDay_ && s == hoverSlot_);
       QPen pen;
       if (selected) {
         pen = QPen(QColor("#327153"), 2.5);
@@ -130,8 +139,8 @@ void SlotGrid::paintEvent(QPaintEvent*) {
         p.setPen(QColor(0x85, 0x3B, 0x42));
         p.drawText(r, Qt::AlignCenter, QStringLiteral("停诊"));
       } else {
-        const int left = h.remaining(doctor_, d, s);
-        const int quota = h.slot(doctor_, d, s).quota;
+        const int left = h.remaining(doctor_, day, s);
+        const int quota = h.scheduleAt(doctor_, day, s).quota;
         // 选中格用深色字压在浅色底上，其余用白字
         p.setPen(!open ? QColor("#9d3442") : st == SLOT_TIGHT ? QColor("#80531b") : QColor("#2d644e"));
         p.drawText(r, Qt::AlignCenter, QStringLiteral("%1 / %2").arg(left).arg(quota));
@@ -159,13 +168,14 @@ void SlotGrid::mouseMoveEvent(QMouseEvent* event) {
       hoverSlot_ = slot;
       update();
     }
+    shared::Lock lock;
     Hospital& h = db();
     QString tip = dayText(day) + slotText(slot) + QStringLiteral("：") +
                   slotStateText(h, doctor_, day, slot);
     if (slotState(h, doctor_, day, slot) != SLOT_NONE)
       tip += QStringLiteral("（余 %1，共 %2）")
                  .arg(h.remaining(doctor_, day, slot))
-                 .arg(h.slot(doctor_, day, slot).quota);
+                 .arg(h.scheduleAt(doctor_, day, slot).quota);
     QToolTip::showText(event->globalPosition().toPoint(), tip, this);
   } else if (hoverDay_ != -1) {
     hoverDay_ = hoverSlot_ = -1;

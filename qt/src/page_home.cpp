@@ -190,11 +190,17 @@ void HomePage::refreshVisit() {
       action(QStringLiteral("已叫到你 · %1 号").arg(waiting->queueNo), appointment,
              QStringLiteral("查看候诊"), PAGE_QUEUE, QStringLiteral("怎么去"), PAGE_ROUTE);
     } else if (waiting) {
-      action(QStringLiteral("候诊中 · 前方 %1 人").arg(Queue::waitingAhead(h, patient, booking.doctor)),
+      action(QStringLiteral("候诊中 · 前方 %1 人").arg(Queue::waitingAhead(h, patient, booking.doctor, booking.day, booking.slot)),
              appointment + QStringLiteral(" · %1 号").arg(waiting->queueNo),
              QStringLiteral("查看候诊"), PAGE_QUEUE, QStringLiteral("怎么去"), PAGE_ROUTE);
+    } else if (ClinicCalendar::dated(booking.day) && booking.day < ClinicCalendar::today()) {
+      action(QStringLiteral("已过预约日期"), appointment,
+             QStringLiteral("查看或改约"), PAGE_MANAGE, QStringLiteral("查看号源"), PAGE_BOOK);
+    } else if (ClinicCalendar::dated(booking.day) && booking.day > ClinicCalendar::today()) {
+      action(QStringLiteral("下一次就诊"), appointment,
+             QStringLiteral("查看预约"), PAGE_MANAGE, QStringLiteral("怎么去"), PAGE_ROUTE);
     } else {
-      action(QStringLiteral("下一次就诊 · 待签到"), appointment,
+      action(QStringLiteral("今日就诊 · 待签到"), appointment,
              QStringLiteral("签到候诊"), PAGE_QUEUE, QStringLiteral("怎么去"), PAGE_ROUTE);
     }
     if (doctor.room < 0) {

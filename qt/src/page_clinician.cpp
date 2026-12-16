@@ -1,6 +1,8 @@
 #include "page_clinician.h"
 
+#include <QComboBox>
 #include <QHeaderView>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QTableWidget>
@@ -22,12 +24,18 @@ ClinicianRosterPage::ClinicianRosterPage(QWidget* parent) : PageBase(parent) {
   layout->addWidget(makePageTitle(QStringLiteral("我的排班")));
   identity_ = makeHint(QString());
   identity_->setTextFormat(Qt::PlainText);
-  layout->addWidget(identity_);
+  auto* dates = new QHBoxLayout();
+  dates->addWidget(identity_, 1);
+  weeks_ = new QComboBox(this);
+  weeks_->setObjectName(QStringLiteral("clinicianWeeks"));
+  dates->addWidget(weeks_);
+  layout->addLayout(dates);
+  connect(weeks_, &QComboBox::activated, this, [this]() { refreshPage(); });
 
   roster_ = new QTableWidget(this);
   roster_->setObjectName(QStringLiteral("clinicianRoster"));
   QStringList days;
-  for (int day = 0; day < kMaxDay; ++day) days << dayText(day);
+  for (int day = 0; day < kMaxDay; ++day) days << dayText(ClinicCalendar::today() + day);
   setupReadOnlyTable(roster_, kDaytimeSlots, kMaxDay, days, false);
   roster_->setVerticalHeaderLabels({slotText(0), slotText(1)});
   roster_->verticalHeader()->setVisible(true);
@@ -59,6 +67,12 @@ void ClinicianRosterPage::refreshPage() {
     return;
   }
 
+  fillCalendarWeeks(weeks_, weeks_->currentData().toInt());
+  const int first = weeks_->currentData().toInt();
+  QStringList headers;
+  for (int offset = 0; offset < kMaxDay; ++offset) headers << dayText(first + offset);
+  roster_->setHorizontalHeaderLabels(headers);
+
   const auto& clinician = h.doctors[doctor];
   identity_->setText(QStringLiteral("%1  ·  %2  ·  %3")
                          .arg(doctorLabel(h, doctor), deptName(h, clinician.dept),
@@ -66,7 +80,7 @@ void ClinicianRosterPage::refreshPage() {
   int active = 0, stopped = 0;
   for (int day = 0; day < kMaxDay; ++day) {
     for (int slot = 0; slot < kDaytimeSlots; ++slot) {
-      const auto& shift = clinician.schedule.slot(day, slot);
+      const auto shift = h.scheduleAt(doctor, first + day, slot);
       QString text = QStringLiteral("未排班");
       QColor background(QStringLiteral("#f1f3ef"));
       QColor foreground(QStringLiteral("#5b685f"));
@@ -90,7 +104,7 @@ void ClinicianRosterPage::refreshPage() {
       roster_->setItem(slot, day, item);
     }
   }
-  summary_->setText(QStringLiteral("本周出诊 %1 个时段 · 停诊 %2 个时段。排班变更后会同步更新。")
+  summary_->setText(QStringLiteral("所选日期范围出诊 %1 个时段 · 停诊 %2 个时段。排班变更后会同步更新。")
                         .arg(active).arg(stopped));
 }
 

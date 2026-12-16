@@ -20,7 +20,8 @@ namespace qt {
 namespace {
 int firstSlot(const Hospital& h, int doc) {
   if (h.bookings.full()) return -1;
-  for (int d = 0; d < kMaxDay; ++d)
+  const int today = ClinicCalendar::today();
+  for (int d = today; d < today + ClinicCalendar::kDays; ++d)
     for (int s = 0; s < 2; ++s)
       if (h.remaining(doc, d, s) > 0 &&
           (!isPatient() || !BookingOps::sameSlotConflict(h, state().patient, d, s)))
@@ -41,7 +42,7 @@ DoctorPage::DoctorPage(QWidget* parent) : PageBase(parent) {
   keywordEdit_->setObjectName(QStringLiteral("doctorSearch"));
   keywordEdit_->setPlaceholderText(QStringLiteral("输入姓名、编号、擅长领域或诊室号"));
   keywordEdit_->setClearButtonEnabled(true);
-  available_ = new QCheckBox(QStringLiteral("只看本周可约"), this);
+  available_ = new QCheckBox(QStringLiteral("只看可约"), this);
   auto* reset = new QPushButton(QStringLiteral("重置"), this);
   filters->addWidget(deptCombo_);
   filters->addWidget(titleCombo_);

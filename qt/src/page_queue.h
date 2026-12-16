@@ -43,6 +43,8 @@ class QueuePage : public PageBase {
 
  private:
   int queueDoctor(const Hospital& h) const;
+  int queueDay() const;
+  int queuePeriod() const;
   void rebuildDoctorCombo();    // 管理端：选择要查看的医生
   int selectedQueuePatient(int doctor) const;  // 表格里选中那一行的患者
   void fillQueueTable();        // 管理端：该医生的队伍
@@ -53,6 +55,8 @@ class QueuePage : public PageBase {
   QLabel* clinic_ = nullptr;
   QPushButton* staffCheckIn_ = nullptr;
   QComboBox* doctorCombo_ = nullptr;
+  QComboBox* periodCombo_ = nullptr;
+  int shownDay_ = -1;
   QTableWidget* table_ = nullptr;
   QLabel* summary_ = nullptr;
   QPushButton* callBtn_ = nullptr;

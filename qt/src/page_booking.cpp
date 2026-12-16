@@ -53,7 +53,12 @@ BookingPage::BookingPage(QWidget* parent) : PageBase(parent) {
   auto* left = new QVBoxLayout;
   left->setSpacing(12);
   calendarHint_ = makeHint(QStringLiteral("选择一个时段，查看剩余号源。"));
-  left->addWidget(calendarHint_);
+  auto* dates = new QHBoxLayout();
+  dates->addWidget(calendarHint_, 1);
+  weeks_ = new QComboBox(this);
+  weeks_->setObjectName(QStringLiteral("bookingWeeks"));
+  dates->addWidget(weeks_);
+  left->addLayout(dates);
   grid_ = new SlotGrid(this);
   left->addWidget(grid_);
   legend_ = makeHint(QStringLiteral(
@@ -153,11 +158,18 @@ BookingPage::BookingPage(QWidget* parent) : PageBase(parent) {
   connect(doctorCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
           &BookingPage::onDoctorChanged);
   connect(grid_, &SlotGrid::slotClicked, this, &BookingPage::onSlotClicked);
+  connect(weeks_, &QComboBox::activated, this, [this]() {
+    state().day = weeks_->currentData().toInt();
+    grid_->setFirstDay(state().day);
+    grid_->setSelection(state().day, state().slot);
+    updateSlotInfo();
+  });
   connect(bookBtn_, &QPushButton::clicked, this, &BookingPage::onBook);
   connect(myBookingsBtn_, &QPushButton::clicked, this, &BookingPage::onShowMyBookings);
 }
 
 void BookingPage::refreshPage() {
+  shared::Lock lock;
   Hospital& h = db();
   QtState& st = state();
 
@@ -210,6 +222,10 @@ void BookingPage::refreshPage() {
   } else {
     grid_->setDoctor(doctorCombo_->currentData().toInt());
   }
+  if (!ClinicCalendar::dated(st.day) || !ClinicCalendar::editable(st.day))
+    st.day = ClinicCalendar::today();
+  fillCalendarWeeks(weeks_, st.day);
+  grid_->setFirstDay(weeks_->currentData().toInt());
   grid_->setSelection(st.day, st.slot);
   updateSlotInfo();
 }
@@ -383,7 +399,7 @@ void BookingPage::updateSlotInfo() {
   if (h.bookings.full()) reason = QStringLiteral("预约记录已达容量上限，请联系服务台。");
   else if (dup) reason = QStringLiteral("同一时段已有凭证 %1，请换一个时间或查看这张凭证。").arg(QString::fromUtf8(dup));
   const QString quota = h.hasSchedule(doc, day, slot) && ss != SLOT_STOPPED
-      ? QStringLiteral("余 %1 / %2 号").arg(h.remaining(doc, day, slot)).arg(h.slot(doc, day, slot).quota)
+      ? QStringLiteral("余 %1 / %2 号").arg(h.remaining(doc, day, slot)).arg(h.scheduleAt(doc, day, slot).quota)
       : QString();
   slotInfo_->setText(QStringLiteral(
       "<span style='font-size:20px;font-weight:600;'>%1</span>　%2<br>%3 · %4<p>患者评分　%5</p>"
@@ -432,7 +448,7 @@ void BookingPage::updateSlotInfo() {
   for (int i = 0; i < more && count < 3; ++i)
     if (other[i].day != day || other[i].slot != slot) add(other[i].doctor, other[i].day, other[i].slot);
   alternatives_->setText(count ? QStringLiteral("同科室可约号源    ·    选择后可在右侧确认")
-                               : QStringLiteral("本周暂无其他不冲突的同科室号源"));
+                               : QStringLiteral("近四周暂无其他不冲突的同科室号源"));
   if (dup || !Referral::tightness(h, dept, day, slot)) return;
 
   int depts[3];

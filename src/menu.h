@@ -299,7 +299,7 @@ inline void doManageBooking() {
   int count = 0;
   for (int i = 0; i < h.bookings.size(); ++i) {
     const Booking& b = h.bookings[i];
-    if (b.patient != patient) continue;
+    if (b.patient != patient || ClinicCalendar::dated(b.day)) continue;
     char time[24];
     std::snprintf(time, sizeof(time), "周%d%s", b.day + 1, b.slot == 0 ? "上午" : "下午");
     cell(b.ticket, 10);
@@ -320,7 +320,7 @@ inline void doManageBooking() {
   if (!readLine(code, sizeof(code))) return;
   if (code[0] == '\0') return;
 
-  const auto result = BookingOps::cancel(h, patient, code);
+  const auto result = BookingOps::cancel(h, patient, code, -1, /*allowDated=*/false);
   if (result.result == BookingOps::OK)
     std::printf("预约 %s 已取消，号源已退回。\n", code);
   else

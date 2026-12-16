@@ -39,7 +39,7 @@ inline void showDoctorQueue(Hospital& h, const int doctor) {
   int shown = 0;
   for (int i = 0; i < h.waiting.size() && shown < count; ++i) {
     const Waiting& w = h.waiting.at(i);
-    if (w.doctor != doctor) continue;
+    if (!Queue::matches(h, w, doctor)) continue;
 
     char no[16], code[16];
     std::snprintf(no, sizeof(no), "%d", w.queueNo);
@@ -81,7 +81,7 @@ inline void doCheckIn() {
   int suggested = -1;
   for (int i = 0; i < h.bookings.size(); ++i) {
     const Booking& b = h.bookings[i];
-    if (b.patient != patient || b.status != BOOKED) continue;
+    if (b.patient != patient || b.status != BOOKED || ClinicCalendar::dated(b.day)) continue;
     suggested = b.doctor;
     std::printf("\n提示：%s 在 %s %s 有一条预约（凭证号 %s），就诊时间 周%d%s。\n", h.patients[patient].name,
                 h.depts[h.doctors[b.doctor].dept].name, h.doctors[b.doctor].name, b.ticket, b.day + 1,

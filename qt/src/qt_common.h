@@ -14,9 +14,12 @@
 #pragma once
 
 #include <QColor>
+#include <QDate>
 #include <QString>
 
 #include "model.h"
+
+class QComboBox;
 
 namespace qt {
 
@@ -34,7 +37,9 @@ QString doctorLabel(const Hospital& h, int doctor);
 QString roomLabel(const Hospital& h, int room);
 
 // 日期 0..6 -> 周一..周日；时段 0..3 -> 上午/下午/前夜/后夜
+QDate clinicDate(int day);
 QString dayText(int day);
+void fillCalendarWeeks(QComboBox* combo, int visibleDay);
 QString slotText(int slot);
 QString timeText(int day, int slot);
 

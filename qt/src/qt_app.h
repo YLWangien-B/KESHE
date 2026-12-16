@@ -104,6 +104,7 @@ class MainWindow : public QMainWindow {
   QVector<QAction*> groupActions_;   // 「导航」菜单里的 action
   int currentPageIndex_ = -1;        // 当前显示的页面（PAGE_*）
   bool syncingNav_ = false;          // 防止「代码切页」和「导航选中」互相触发
+  int lastClinicDay_ = -1;
   uint32_t lastGeneration_ = 0;      // 上次看到的数据写计数（用于感知另一端改了数据）
   QTimer* pollTimer_ = nullptr;      // 定时轮询共享区的写计数
 };

@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <memory>
 #include <new>  // placement new
 
 #include <windows.h>
@@ -70,6 +71,78 @@ void resetBlock(Block* b) {
   new (&b->hospital) Hospital;
 }
 
+// 旧历史没有具体日期。只给仍有效的预约分配下一个同星期的日期。
+void migrateAppointments(Hospital& h, bool hadVisitState) {
+  const int today = ClinicCalendar::today();
+  for (int doctor = 0; doctor < h.doctors.size(); ++doctor) {
+    for (int weekday = 0; weekday < kMaxDay; ++weekday) {
+      const int day = ClinicCalendar::nextWeekday(today, weekday);
+      for (int period = 0; period < ClinicCalendar::kSlots; ++period) {
+        const auto shift = h.scheduleAt(doctor, weekday, period);
+        if (shift.assigned && shift.stopped) h.updateSchedule(doctor, day, period, shift);
+      }
+    }
+  }
+  for (int j = 0; j < h.waiting.size(); ++j) {
+    const auto& w = h.waiting.at(j);
+    for (int i = 0; i < h.bookings.size(); ++i) {
+      const auto& b = h.bookings[i];
+      if (b.status != BOOKED || b.patient != w.patient || b.doctor != w.doctor) continue;
+      if (hadVisitState && !h.visits.checkedIn[i]) continue;
+      h.visits.checkedIn[i] = true;
+      h.datedVisits.queueNo[i] = w.queueNo;
+      break;
+    }
+  }
+  for (int i = 0; i < h.bookings.size(); ++i) {
+    auto& b = h.bookings[i];
+    if (b.status != BOOKED || b.day < 0 || b.day >= kMaxDay || b.slot < 0 ||
+        b.slot >= ClinicCalendar::kSlots || !h.hasSchedule(b.doctor, b.day, b.slot)) continue;
+    auto& legacy = h.slot(b.doctor, b.day, b.slot);
+    if (legacy.booked > 0) --legacy.booked;
+    b.day = ClinicCalendar::nextWeekday(today, b.day);
+    if (b.day != today) h.withdrawCheckIn(i);
+    h.bookingChanged(i);
+  }
+}
+
+// 原文件仅在新布局已完整落盘后替换。旧进程仍打开文件时，系统会拒绝替换。
+bool upgradeFile(const char* path, const Header& saved) {
+  const bool hadVisitState = saved.layoutVersion == 5;
+  const auto hospitalSize = static_cast<DWORD>(saved.sizeofHospital);
+  auto converted = std::make_unique<Block>();
+  converted->header = saved;
+  const auto read = [](void* dest, DWORD size) {
+    DWORD bytes = 0;
+    return ReadFile(g_file, dest, size, &bytes, nullptr) && bytes == size;
+  };
+  if (!read(&converted->hospital, hospitalSize) ||
+      !read(converted->ops, sizeof(Block::ops)) || !read(converted->peers, sizeof(Block::peers))) return false;
+  migrateAppointments(converted->hospital, hadVisitState);
+  converted->header.layoutVersion = kLayoutVersion;
+  converted->header.sizeofHospital = sizeof(Hospital);
+  ++converted->header.generation;
+  for (auto& peer : converted->peers) peer = {};
+
+  char temp[MAX_PATH];
+  const int n = std::snprintf(temp, sizeof(temp), "%s-%lu.tmp", path, GetCurrentProcessId());
+  if (n < 0 || n >= static_cast<int>(sizeof(temp))) return false;
+  HANDLE file = CreateFileA(temp, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return false;
+  DWORD bytes = 0;
+  const auto size = static_cast<DWORD>(sizeof(Block));
+  const bool written = WriteFile(file, converted.get(), size, &bytes, nullptr) &&
+                       bytes == size && FlushFileBuffers(file);
+  CloseHandle(file);
+  if (written) {
+    CloseHandle(g_file);
+    g_file = INVALID_HANDLE_VALUE;
+    if (MoveFileExA(temp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+  }
+  DeleteFileA(temp);
+  return false;
+}
+
 }  // namespace
 
 // =============================================================================
@@ -114,16 +187,13 @@ bool open(const char* dataDir) {
     return false;
   }
 
-  // 第 4 版的 Hospital 后面紧跟审计和心跳。扩展文件前校验原始布局，
-  // 遇到不认识的文件直接退出共享模式，不能截断或重新初始化用户数据。
-  constexpr size_t oldHospital = offsetof(Hospital, visits);
-  constexpr size_t oldTail = sizeof(Header) + oldHospital;
-  constexpr size_t oldSize = oldTail + sizeof(Block::ops) + sizeof(Block::peers);
+  constexpr size_t oldHospital4 = offsetof(Hospital, visits);
+  constexpr size_t oldHospital5 = offsetof(Hospital, datedVisits);
+  constexpr size_t tail = sizeof(Block::ops) + sizeof(Block::peers);
   LARGE_INTEGER want{}, have{};
   want.QuadPart = sizeof(Block);
-  bool upgrade = false;
   auto abandon = []() {
-    CloseHandle(g_file);
+    if (g_file != INVALID_HANDLE_VALUE) CloseHandle(g_file);
     g_file = INVALID_HANDLE_VALUE;
     ReleaseMutex(g_mutex);
     CloseHandle(g_mutex);
@@ -136,15 +206,28 @@ bool open(const char* dataDir) {
     DWORD bytes = 0;
     if (!ReadFile(g_file, &saved, sizeof(saved), &bytes, nullptr) || bytes != sizeof(saved))
       return abandon();
-    upgrade = saved.magic == kMagic && saved.initialized == 1 && saved.layoutVersion == 4 &&
-              saved.sizeofHospital == oldHospital && have.QuadPart == oldSize;
-    if (!upgrade && (have.QuadPart != want.QuadPart || saved.magic != kMagic ||
-                     saved.layoutVersion != kLayoutVersion || saved.sizeofHospital != sizeof(Hospital) ||
-                     saved.initialized != 1)) {
+    const bool known = saved.magic == kMagic && saved.initialized == 1;
+    const bool old = known &&
+        ((saved.layoutVersion == 4 && saved.sizeofHospital == oldHospital4) ||
+         (saved.layoutVersion == 5 && saved.sizeofHospital == oldHospital5)) &&
+        have.QuadPart == static_cast<LONGLONG>(sizeof(Header) + saved.sizeofHospital + tail);
+    if (old) {
+      if (!upgradeFile(path, saved)) {
+        std::printf("[共享] 无法更新旧存档，请关闭旧版窗口后重试。\n");
+        return abandon();
+      }
+      g_file = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (g_file == INVALID_HANDLE_VALUE) return abandon();
+      have = want;
+      std::printf("[共享] 已升级旧存档，保留预约、候诊与审计记录。\n");
+    } else if (!known || have.QuadPart != want.QuadPart ||
+               saved.layoutVersion != kLayoutVersion || saved.sizeofHospital != sizeof(Hospital)) {
       std::printf("[共享] 现有文件布局不兼容，已保留原文件。\n");
       return abandon();
     }
   }
+
   if (have.QuadPart != want.QuadPart &&
       (!SetFilePointerEx(g_file, want, nullptr, FILE_BEGIN) || !SetEndOfFile(g_file))) {
     std::printf("[共享] 扩展共享数据文件失败（错误码 %lu）\n", GetLastError());
@@ -170,26 +253,6 @@ bool open(const char* dataDir) {
 
   g_block = static_cast<Block*>(view);
 
-  if (upgrade) {
-    auto* raw = static_cast<unsigned char*>(view);
-    std::memmove(raw + offsetof(Block, ops), raw + oldTail, oldSize - oldTail);
-    Hospital& h = g_block->hospital;
-    new (&h.visits) VisitState{};
-    // 旧版只有患者和医生。沿用旧版完成就诊时「第一张有效预约」的规则。
-    for (int i = 0; i < h.waiting.size(); ++i) {
-      const Waiting& w = h.waiting.at(i);
-      for (int j = 0; j < h.bookings.size(); ++j) {
-        const Booking& b = h.bookings[j];
-        if (b.status == BOOKED && b.patient == w.patient && b.doctor == w.doctor) {
-          h.visits.checkedIn[j] = true;
-          break;
-        }
-      }
-    }
-    g_block->header.sizeofHospital = sizeof(Hospital);
-    g_block->header.layoutVersion = kLayoutVersion;
-    std::printf("[共享] 已保留旧版预约、候诊与审计记录。\n");
-  }
 
   // ---- 判断要不要初始化 ----
   if (headerUsable(g_block)) {

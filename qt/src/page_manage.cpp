@@ -170,9 +170,10 @@ void ManagePage::fillTable() {
     const Booking& b = h.bookings[rows[r]];
     if (b.status == BOOKED) ++booked;
 
+    const bool past = ClinicCalendar::dated(b.day) && b.day < ClinicCalendar::today();
     QString status;
     switch (b.status) {
-      case BOOKED: status = QStringLiteral("已预约"); break;
+      case BOOKED: status = past ? QStringLiteral("已过预约日") : QStringLiteral("已预约"); break;
       case FINISHED: status = QStringLiteral("已完成"); break;
       case CANCELLED: status = QStringLiteral("已取消"); break;
       case STOPPED_CANCEL: status = QStringLiteral("因停诊取消"); break;
@@ -180,7 +181,8 @@ void ManagePage::fillTable() {
       case RESCHEDULED: status = QStringLiteral("因停诊改约"); break;
       default: status = QStringLiteral("未知"); break;
     }
-    const int left = h.hasSchedule(b.doctor, b.day, b.slot) ? h.remaining(b.doctor, b.day, b.slot) : -1;
+    const int left = !past && h.hasSchedule(b.doctor, b.day, b.slot)
+        ? h.remaining(b.doctor, b.day, b.slot) : -1;
 
     const QStringList cells = {
         QString::fromUtf8(b.ticket),
@@ -198,7 +200,7 @@ void ManagePage::fillTable() {
     for (int c = 0; c < cells.size(); ++c) {
       auto* item = new QTableWidgetItem(cells[c]);
       item->setData(Qt::UserRole, rows[r]);  // 记住它在 h.bookings 里的下标
-      if (b.status == BOOKED && c == 4) item->setForeground(QColor(0x32, 0x70, 0x4C));
+      if (b.status == BOOKED && !past && c == 4) item->setForeground(QColor(0x32, 0x70, 0x4C));
       if (b.status != BOOKED) item->setForeground(QColor(0x55, 0x65, 0x5D));
       table_->setItem(r, c, item);
     }
@@ -267,8 +269,8 @@ void ManagePage::onMove() {
   const Booking b = h.bookings[index];
   if (b.patient != state().patient || b.status != BOOKED) { refreshPage(); return; }
   const int dept = h.doctors[b.doctor].dept;
-  BookingOps::Choice options[kMaxDoctor * kMaxDay * 2];
-  const int count = BookingOps::choices(h, b.patient, dept, options, kMaxDoctor * kMaxDay * 2, index);
+  BookingOps::Choice options[kMaxDoctor * ClinicCalendar::kDays * ClinicCalendar::kSlots];
+  const int count = BookingOps::choices(h, b.patient, dept, options, kMaxDoctor * ClinicCalendar::kDays * ClinicCalendar::kSlots, index);
   if (count == 0) {
     QMessageBox::information(this, QStringLiteral("改约"), QStringLiteral("暂时没有可改约的同科室号源，原预约已保留。"));
     return;

@@ -397,7 +397,7 @@ void TriagePage::showResults(int keepDept) {
     BookingOps::Choice first{};
     const bool available = !h.bookings.full() && BookingOps::choices(h, state().patient, item.dept, &first, 1);
     const QStringList cells{deptName(h, item.dept), evidence(h, item), QString::number(item.score),
-        available ? timeText(first.day, first.slot) : QStringLiteral("本周暂无")};
+        available ? timeText(first.day, first.slot) : QStringLiteral("近期暂无")};
     for (int i = 0; i < cells.size(); ++i) {
       auto* cell = new QTableWidgetItem(cells[i]);
       cell->setToolTip(cells[i]);

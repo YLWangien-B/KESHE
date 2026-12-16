@@ -184,7 +184,7 @@ int main() {
   CHECK(DoctorRank::rankQuality(h, dept, guard, 1) == 1 && guard[1] == 999);
   CHECK(book(a, x, 0) == BookingOps::OK && book(a, x, 2) == BookingOps::OK);
   BookingOps::Choice choices[32];
-  const int n = BookingOps::choices(h, a, dept, choices, 32);
+  const int n = BookingOps::choices(h, a, dept, choices, 32, -1, 0);
   CHECK(n > 0);
   for (int i = 0; i < n; ++i) {
     const auto& c = choices[i];

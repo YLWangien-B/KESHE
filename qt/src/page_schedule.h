@@ -46,6 +46,7 @@ class SchedulePage : public PageBase {
   void fillByDoctor();
   void fillByDept();
 
+  QComboBox* weeks_ = nullptr;
   QComboBox* modeCombo_ = nullptr;
   QComboBox* doctorCombo_ = nullptr;
   QComboBox* deptCombo_ = nullptr;

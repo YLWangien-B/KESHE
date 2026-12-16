@@ -127,7 +127,7 @@ inline int score(const Hospital& h, int doctor, int day, int slot) {
 
   int freeScore = 0;
   if (h.hasSchedule(doctor, day, slot)) {
-    const ScheduleSlot& s = h.doctors[doctor].schedule.slot(day, slot);
+    const ScheduleSlot& s = h.scheduleAt(doctor, day, slot);
     if (!s.stopped && s.quota > 0) {
       const int left = s.quota - s.booked;
       freeScore = (left <= 0) ? 0 : (left * 100 / s.quota);
@@ -167,9 +167,8 @@ inline int rank(const Hospital& h, int dept, int day, int slot, int* out, int ca
   int cnt = 0;
   for (int i = 0; i < h.doctors.size(); ++i) {
     if (h.doctors[i].dept != dept) continue;
-    if (!h.hasSchedule(i, day, slot)) continue;
-    const ScheduleSlot& s = h.doctors[i].schedule.slot(day, slot);
-    if (s.stopped || s.quota - s.booked <= 0) continue;  // 停诊或已满
+    const auto s = h.scheduleAt(i, day, slot);
+    if (!s.assigned || s.stopped || s.quota - s.booked <= 0) continue;  // 停诊或已满
     const int sc = score(h, i, day, slot);
 
     // 插入排序：按推荐分从大到小，同分按下标（保证次序稳定）
@@ -194,11 +193,11 @@ namespace ScheduleOps {
 enum Result { SAVED, INVALID, CHANGED, STOPPED, TOO_SMALL };
 inline Result setQuota(Hospital& h, int doctor, int day, int slot, int quota, int expectedVersion) {
   shared::Lock lock;
-  if (doctor < 0 || doctor >= h.doctors.size() || day < 0 || day >= kMaxDay ||
+  if (doctor < 0 || doctor >= h.doctors.size() || !ClinicCalendar::editable(day) ||
       slot < 0 || slot > 1 || quota < 1 || quota > kMaxBook) return INVALID;
   const int dept = h.doctors[doctor].dept;
   if (dept < 0 || dept >= h.depts.size()) return INVALID;
-  auto& cell = h.slot(doctor, day, slot);
+  auto cell = h.scheduleAt(doctor, day, slot);
   if ((cell.assigned ? cell.version : -1) != expectedVersion) return CHANGED;
   if (cell.assigned && cell.stopped) return STOPPED;
   if (cell.assigned && cell.booked > quota) return TOO_SMALL;
@@ -206,7 +205,7 @@ inline Result setQuota(Hospital& h, int doctor, int day, int slot, int quota, in
   if (!cell.assigned) cell = ScheduleSlot{};
   cell.quota = quota;
   cell.assigned = true;
-  cell.version = ++h.versionClock;
+  h.updateSchedule(doctor, day, slot, cell);
   shared::logOp(shared::OP_QUOTA, -1, doctor, quota);
   shared::bump();
   return SAVED;
@@ -249,7 +248,8 @@ inline ShiftResult transfer(Hospital& h, int fromDoctor, int day, int slot, int 
                             int expectedVersion = -1) {
   ShiftResult r;
   shared::Lock lock;
-  if (!h.hasSchedule(fromDoctor, day, slot) || h.slot(fromDoctor, day, slot).stopped) return r;
+  if (!ClinicCalendar::editable(day) || !h.hasSchedule(fromDoctor, day, slot) ||
+      h.scheduleAt(fromDoctor, day, slot).stopped) return r;
   if (fromDoctor == toDoctor) {
     r.result = SHIFT_SAME;
     return r;
@@ -259,8 +259,8 @@ inline ShiftResult transfer(Hospital& h, int fromDoctor, int day, int slot, int 
     return r;
   }
 
-  ScheduleSlot& from = h.slot(fromDoctor, day, slot);
-  ScheduleSlot& to = h.slot(toDoctor, day, slot);
+  auto from = h.scheduleAt(fromDoctor, day, slot);
+  auto to = h.scheduleAt(toDoctor, day, slot);
   if (expectedVersion >= 0 && from.version != expectedVersion) {
     r.result = SHIFT_CHANGED;
     return r;
@@ -292,6 +292,7 @@ inline ShiftResult transfer(Hospital& h, int fromDoctor, int day, int slot, int 
       const bool wasWaiting = h.withdrawCheckIn(i);
       h.recordChange(i, i, fromDoctor, toDoctor, wasWaiting);
       b.doctor = toDoctor;
+      if (ClinicCalendar::dated(day)) h.bookingChanged(i);
       shared::logOp(shared::OP_SHIFT, b.patient, toDoctor, 0);
     }
   }
@@ -299,8 +300,8 @@ inline ShiftResult transfer(Hospital& h, int fromDoctor, int day, int slot, int 
   to.booked += count;
   from.booked = from.booked >= count ? from.booked - count : 0;
   from.stopped = true;
-  to.version = ++h.versionClock;
-  from.version = ++h.versionClock;
+  h.updateSchedule(toDoctor, day, slot, to);
+  h.updateSchedule(fromDoctor, day, slot, from);
 
   shared::logOp(shared::OP_SHIFT, -1, toDoctor, count);
   shared::bump();
@@ -350,9 +351,7 @@ inline int appendLocked(Hospital& h, int patient, int doctor, int day, int slot)
   const int index = h.bookings.push(b);
   if (index < 0) return -1;
   ++h.ticketSeq;
-  ScheduleSlot& s = h.slot(doctor, day, slot);
-  ++s.booked;
-  s.version = ++h.versionClock;
+  h.bookingChanged(index, 1);
   return index;
 }
 
@@ -361,13 +360,16 @@ inline Receipt create(Hospital& h, int patient, int doctor, int day, int slot,
                       int replace = -1, int expectedDoctor = -1) {
   shared::Lock lock;
   Receipt r;
-  if (patient < 0 || patient >= h.patients.size() || !h.hasSchedule(doctor, day, slot)) return r;
+  if (patient < 0 || patient >= h.patients.size() || !ClinicCalendar::editable(day) ||
+      !h.hasSchedule(doctor, day, slot)) return r;
   if (replace >= 0) {
     r.result = NOT_ACTIVE;
     if (replace >= h.bookings.size()) return r;
     const Booking& old = h.bookings[replace];
     if (old.patient != patient || old.doctor != expectedDoctor || old.status != BOOKED ||
-        h.visits.checkedIn[replace] || !h.hasSchedule(old.doctor, old.day, old.slot) ||
+        (h.visits.checkedIn[replace] && (!ClinicCalendar::dated(old.day) || old.day >= ClinicCalendar::today())) ||
+        old.doctor < 0 || old.doctor >= h.doctors.size() ||
+        (!ClinicCalendar::dated(old.day) && !h.hasSchedule(old.doctor, old.day, old.slot)) ||
         h.doctors[old.doctor].dept != h.doctors[doctor].dept ||
         (doctor == old.doctor && day == old.day && slot == old.slot)) return r;
   }
@@ -375,7 +377,7 @@ inline Receipt create(Hospital& h, int patient, int doctor, int day, int slot,
   if (dup) {
     r.result = CONFLICT;
     std::snprintf(r.booking.ticket, sizeof(r.booking.ticket), "%s", dup);
-  } else if (h.slot(doctor, day, slot).stopped) {
+  } else if (h.scheduleAt(doctor, day, slot).stopped) {
     r.result = STOPPED;
   } else if (h.remaining(doctor, day, slot) <= 0) {
     r.result = FULL;
@@ -387,10 +389,9 @@ inline Receipt create(Hospital& h, int patient, int doctor, int day, int slot,
     }
     if (replace >= 0) {
       Booking& old = h.bookings[replace];
-      auto& previous = h.slot(old.doctor, old.day, old.slot);
-      if (previous.booked > 0) --previous.booked;
-      previous.version = ++h.versionClock;
+      h.withdrawCheckIn(replace);
       old.status = MOVED_BY_PATIENT;
+      h.bookingChanged(replace, -1);
       shared::logOp(shared::OP_MOVE, patient, old.doctor, replace);
     }
     r.result = OK;
@@ -415,24 +416,22 @@ inline const char* errorText(Result r) {
   }
 }
 
-inline Receipt cancel(Hospital& h, int patient, const char* ticket, int expectedDoctor = -1) {
+inline Receipt cancel(Hospital& h, int patient, const char* ticket, int expectedDoctor = -1,
+                      bool allowDated = true) {
   shared::Lock lock;
   Receipt r;
   r.result = NOT_FOUND;
   for (int i = 0; i < h.bookings.size(); ++i) {
     Booking& b = h.bookings[i];
-    if (b.patient != patient || std::strcmp(b.ticket, ticket) != 0) continue;
+    if (b.patient != patient || std::strcmp(b.ticket, ticket) != 0 ||
+        (!allowDated && ClinicCalendar::dated(b.day))) continue;
     if (b.status != BOOKED || (expectedDoctor >= 0 && b.doctor != expectedDoctor)) {
       r.result = NOT_ACTIVE;
       return r;
     }
     h.withdrawCheckIn(i);
-    if (h.hasSchedule(b.doctor, b.day, b.slot)) {
-      ScheduleSlot& s = h.slot(b.doctor, b.day, b.slot);
-      if (s.booked > 0) --s.booked;
-      s.version = ++h.versionClock;
-    }
     b.status = CANCELLED;
+    h.bookingChanged(i, -1);
     r.result = OK;
     r.booking = b;
     r.left = h.remaining(b.doctor, b.day, b.slot);
@@ -455,22 +454,20 @@ inline void acknowledge(Hospital& h, int patient, unsigned through) {
 // 先按一周内的时间顺序，再按该时段医生综合分，返回可直接选中的候选项。
 struct Choice { int doctor, day, slot; };
 inline int choices(const Hospital& h, int patient, int dept, Choice* out, int cap,
-                   int replace = -1, int onlyDoctor = -1, int skipDoctor = -1,
-                   int skipDay = -1, int skipSlot = -1) {
+                   int replace = -1, int firstDay = ClinicCalendar::today()) {
   if (dept < 0 || dept >= h.depts.size() || patient < 0 || patient >= h.patients.size() ||
       replace >= h.bookings.size() || !out || cap <= 0) return 0;
   if (replace >= 0 && (h.bookings[replace].patient != patient ||
       h.bookings[replace].status != BOOKED || h.visits.checkedIn[replace])) return 0;
   int count = 0;
-  for (int day = 0; day < kMaxDay; ++day) {
+  const int days = ClinicCalendar::dated(firstDay) ? ClinicCalendar::kDays : kMaxDay;
+  for (int day = firstDay; day < firstDay + days; ++day) {
     for (int slot = 0; slot < 2; ++slot) {
       if (sameSlotConflict(h, patient, day, slot, replace)) continue;
       int docs[kMaxDoctor];
       const int n = DoctorRank::rank(h, dept, day, slot, docs, kMaxDoctor);
       for (int i = 0; i < n; ++i) {
         const int d = docs[i];
-        if (onlyDoctor >= 0 && onlyDoctor != d) continue;
-        if (skipDoctor == d && skipDay == day && skipSlot == slot) continue;
         if (replace >= 0) {
           const Booking& old = h.bookings[replace];
           if (old.doctor == d && old.day == day && old.slot == slot) continue;
@@ -516,7 +513,10 @@ inline bool findAlternative(const Hospital& h, int patient, int doctor, int day,
     }
   }
   // ② 同医生 其它天 同一时段
-  for (int d2 = 0; d2 < kMaxDay; ++d2) {
+  const bool dated = ClinicCalendar::dated(day);
+  const int firstDay = dated ? day + 1 : 0;
+  const int endDay = dated ? ClinicCalendar::today() + ClinicCalendar::kDays : kMaxDay;
+  for (int d2 = firstDay; d2 < endDay; ++d2) {
     if (d2 == day) continue;
     if (h.remaining(doctor, d2, slot) > 0 && !BookingOps::sameSlotConflict(h, patient, d2, slot)) {
       *outDoctor = doctor;
@@ -550,16 +550,16 @@ inline bool findAlternative(const Hospital& h, int patient, int doctor, int day,
 namespace detail {
 inline StopResult distribute(Hospital& h, int doctor, int day, int slot, bool publish) {
   StopResult r;
-  if (!h.hasSchedule(doctor, day, slot)) {
+  if (!ClinicCalendar::editable(day) || !h.hasSchedule(doctor, day, slot)) {
     r.valid = false;
     return r;
   }
 
-  ScheduleSlot& s = h.slot(doctor, day, slot);
+  auto s = h.scheduleAt(doctor, day, slot);
   if (s.stopped) { r.valid = false; return r; }
 
   s.stopped = true;
-  s.version = ++h.versionClock;
+  h.updateSchedule(doctor, day, slot, s);
 
   // 注意：循环里会往 h.bookings 里追加新记录，所以先把原条数记下来，
   // 否则新记录也会被当成"受影响的预约"再处理一遍。
@@ -571,11 +571,10 @@ inline StopResult distribute(Hospital& h, int doctor, int day, int slot, bool pu
     if (b.status != BOOKED) continue;
 
     ++r.affected;
-    if (s.booked > 0) --s.booked;
-
     const bool wasWaiting = h.withdrawCheckIn(i);
     // 先释放旧凭证，才能在第三级尝试原时段的其他医生。
     b.status = STOPPED_CANCEL;
+    h.bookingChanged(i, -1);
     int nd = -1, nday = -1, nslot = -1;
     int next = -1;
     if (findAlternative(h, b.patient, doctor, day, slot, &nd, &nday, &nslot))
@@ -629,14 +628,13 @@ inline int apply(Hospital& h, int doctor, int day, int slot) {
 // 恢复出诊。注意**不会**自动恢复那些因停诊被取消的预约 ——
 // 号已经被别人约走了，强行恢复会超卖，只能让患者重新约。
 inline bool resume(Hospital& h, int doctor, int day, int slot) {
-  if (!h.hasSchedule(doctor, day, slot)) return false;
-
   shared::Lock lock;
-  ScheduleSlot& s = h.slot(doctor, day, slot);
+  if (!ClinicCalendar::editable(day) || !h.hasSchedule(doctor, day, slot)) return false;
+  auto s = h.scheduleAt(doctor, day, slot);
   if (!s.stopped) return false;
 
   s.stopped = false;
-  s.version = ++h.versionClock;
+  h.updateSchedule(doctor, day, slot, s);
   shared::logOp(shared::OP_RESUME, -1, doctor, 0);
   shared::bump();
   return true;
@@ -701,7 +699,7 @@ inline int totalQuota(const Hospital& h, int dept, int day, int slot) {
   for (int i = 0; i < h.doctors.size(); ++i) {
     if (h.doctors[i].dept != dept) continue;
     if (!h.hasSchedule(i, day, slot)) continue;
-    total += h.doctors[i].schedule.slot(day, slot).quota;
+    total += h.scheduleAt(i, day, slot).quota;
   }
   return total;
 }
@@ -813,8 +811,20 @@ inline Report check(const Hospital& h) {
       ++r.badBooking;
       continue;
     }
-    if (b.day < 0 || b.day >= kMaxDay || b.slot < 0 || b.slot >= 2) {
+    if (!ClinicCalendar::validDay(b.day) || b.slot < 0 || b.slot >= ClinicCalendar::kSlots) {
       ++r.badBooking;
+      continue;
+    }
+    if (ClinicCalendar::dated(b.day)) {
+      if (b.status == BOOKED) {
+        ++r.activeBookings;
+        if (BookingOps::sameSlotConflict(h, b.patient, b.day, b.slot, i)) ++r.conflicts;
+      }
+      if ((b.status == BOOKED || b.status == FINISHED) && ClinicCalendar::editable(b.day)) {
+        const auto s = h.scheduleAt(b.doctor, b.day, b.slot);
+        if (!s.assigned) ++r.badBooking;
+        else if (s.booked > s.quota) ++r.overQuota;
+      }
       continue;
     }
     if (b.status == BOOKED) {
@@ -855,6 +865,20 @@ inline Report check(const Hospital& h) {
     const Waiting& w = h.waiting.at(i);
     if (w.patient < 0 || w.patient >= h.patients.size()) ++r.badWaiting;
     else if (w.doctor < 0 || w.doctor >= h.doctors.size()) ++r.badWaiting;
+  }
+
+  for (int i = 0; i < h.bookings.size(); ++i) {
+    if (!h.visits.checkedIn[i]) continue;
+    const auto& b = h.bookings[i];
+    bool found = false;
+    for (int j = 0; j < h.waiting.size(); ++j) {
+      const auto& w = h.waiting.at(j);
+      if (w.queueNo == h.datedVisits.queueNo[i] && w.patient == b.patient && w.doctor == b.doctor) {
+        found = true;
+        break;
+      }
+    }
+    if (!found || b.status != BOOKED) ++r.badWaiting;
   }
 
   // 容量接近上限的表（装满了再往里 push 会静默丢记录，值得提前提醒）

@@ -38,6 +38,7 @@ SchedulePage::SchedulePage(QWidget* parent) : PageBase(parent) {
   auto* filterRow = new QHBoxLayout();
   filterRow->addWidget(new QLabel(QStringLiteral("视角："), this));
   modeCombo_ = new QComboBox(this);
+  modeCombo_->setObjectName(QStringLiteral("scheduleViewMode"));
   modeCombo_->addItem(QStringLiteral("按医生（一个人一周的号源）"));
   modeCombo_->addItem(QStringLiteral("按科室汇总（全科医生对比）"));
   filterRow->addWidget(modeCombo_);
@@ -50,6 +51,9 @@ SchedulePage::SchedulePage(QWidget* parent) : PageBase(parent) {
   deptCombo_->setMinimumWidth(160);
   filterRow->addWidget(deptCombo_);
 
+  weeks_ = new QComboBox(this);
+  weeks_->setObjectName(QStringLiteral("scheduleWeeks"));
+  filterRow->addWidget(weeks_);
   filterRow->addStretch(1);
   hintLabel_ = makeHint(QString());
   filterRow->addWidget(hintLabel_);
@@ -126,11 +130,16 @@ SchedulePage::SchedulePage(QWidget* parent) : PageBase(parent) {
   connect(deptCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
           &SchedulePage::onDeptChanged);
   connect(modeCombo_, &QComboBox::activated, this, [this]() { clearChoice(); });
+  connect(weeks_, &QComboBox::activated, this, [this]() {
+    clearChoice();
+    onModeChanged(modeCombo_->currentIndex());
+  });
   connect(doctorTable_, &QTableWidget::cellClicked, this, &SchedulePage::onCellActivated);
   connect(deptTable_, &QTableWidget::cellClicked, this, &SchedulePage::onCellActivated);
 }
 
 void SchedulePage::refreshPage() {
+  fillCalendarWeeks(weeks_, weeks_->currentData().toInt());
   rebuildDoctorCombos();
   rebuildDeptCombo();
   if (state().scheduleDoctor >= 0) {
@@ -206,10 +215,12 @@ void SchedulePage::restoreChoice() {
   if (selDoctor_ < 0 || selDoctor_ >= db().doctors.size()) { clearChoice(); return; }
   const bool byDoctor = views_->currentIndex() == 0;
   auto* table = byDoctor ? doctorTable_ : deptTable_;
-  int row = selSlot_, col = selDay_;
+  const int offset = selDay_ - weeks_->currentData().toInt();
+  if (offset < 0 || offset >= kMaxDay) { clearChoice(); return; }
+  int row = selSlot_, col = offset;
   if (byDoctor && doctorCombo_->currentIndex() != selDoctor_) { clearChoice(); return; }
   if (!byDoctor) {
-    col = 1 + 2 * selDay_ + selSlot_;
+    col = 1 + 2 * offset + selSlot_;
     row = 0;
     while (row < table->rowCount() && table->item(row, col)->data(Qt::UserRole).toInt() != selDoctor_) ++row;
     if (row == table->rowCount()) { clearChoice(); return; }
@@ -223,8 +234,8 @@ void SchedulePage::onEditQuota() {
   const int doc = selDoctor_, day = selDay_, slot = selSlot_;
   if (doc < 0 || doc >= h.doctors.size() || day < 0 || slot < 0) return;
   const bool existing = h.hasSchedule(doc, day, slot);
-  const int used = existing ? h.slot(doc, day, slot).booked : 0;
-  const int before = existing ? h.slot(doc, day, slot).quota : 10;
+  const int used = existing ? h.scheduleAt(doc, day, slot).booked : 0;
+  const int before = existing ? h.scheduleAt(doc, day, slot).quota : 10;
   const int version = selVersion_;
   const QString title = existing ? QStringLiteral("调整号源") : QStringLiteral("新增排班");
   bool ok = false;
@@ -245,6 +256,7 @@ void SchedulePage::onEditQuota() {
 
 // 按医生：2 行（上午/下午）× 7 天
 void SchedulePage::fillByDoctor() {
+  shared::Lock lock;
   Hospital& h = db();
   QtState& st = state();
   const int doctor = doctorCombo_->currentIndex();
@@ -254,7 +266,8 @@ void SchedulePage::fillByDoctor() {
   // 列 = 7 天，行 = 2 个时段。时段名放在行标题里，
   // 不再额外占一列「时段」——否则行标题和第一列会重复显示「上午/下午」。
   QStringList headers;
-  for (int d = 0; d < kMaxDay; ++d) headers << dayText(d);
+  const int first = weeks_->currentData().toInt();
+  for (int d = 0; d < kMaxDay; ++d) headers << dayText(first + d);
   doctorTable_->setWordWrap(false);
   doctorTable_->setRowCount(2);
   doctorTable_->setColumnCount(kMaxDay);
@@ -268,15 +281,16 @@ void SchedulePage::fillByDoctor() {
 
   for (int s = 0; s < 2; ++s) {
     for (int d = 0; d < kMaxDay; ++d) {
-      const SlotState state1 = slotState(h, doctor, d, s);
+      const int day = first + d;
+      const SlotState state1 = slotState(h, doctor, day, s);
       QString text;
       if (state1 == SLOT_NONE)
         text = QStringLiteral("不出诊");
       else if (state1 == SLOT_STOPPED)
         text = QStringLiteral("停诊");
       else
-        text = QStringLiteral("余 %1 / 共 %2").arg(h.remaining(doctor, d, s)).arg(
-            h.slot(doctor, d, s).quota);
+        text = QStringLiteral("余 %1 / 共 %2").arg(h.remaining(doctor, day, s)).arg(
+            h.scheduleAt(doctor, day, s).quota);
 
       auto* item = new QTableWidgetItem(text);
       item->setTextAlignment(Qt::AlignCenter);
@@ -295,6 +309,7 @@ void SchedulePage::fillByDoctor() {
 
 // 按科室汇总：每行一位医生，每列一个「周X + 时段」，格内余号
 void SchedulePage::fillByDept() {
+  shared::Lock lock;
   Hospital& h = db();
   const int dept = deptCombo_->currentIndex();
   if (dept < 0 || dept >= h.depts.size()) return;
@@ -303,9 +318,10 @@ void SchedulePage::fillByDept() {
   for (int i = 0; i < h.doctors.size(); ++i)
     if (h.doctors[i].dept == dept) docs.append(i);
 
+  const int first = weeks_->currentData().toInt();
   QStringList headers = {QStringLiteral("医生")};
   for (int d = 0; d < kMaxDay; ++d)
-    for (int s = 0; s < 2; ++s) headers << dayText(d) + slotText(s);
+    for (int s = 0; s < 2; ++s) headers << dayText(first + d) + QLatin1Char(' ') + slotText(s);
 
   deptTable_->setWordWrap(false);
   deptTable_->setRowCount(docs.size());
@@ -324,17 +340,18 @@ void SchedulePage::fillByDept() {
     for (int d = 0; d < kMaxDay; ++d) {
       for (int s = 0; s < 2; ++s) {
         const int col = 1 + d * 2 + s;
-        const SlotState stt = slotState(h, doc, d, s);
+        const int day = first + d;
+        const SlotState stt = slotState(h, doc, day, s);
         QString text;
         if (stt == SLOT_NONE || stt == SLOT_STOPPED)
           text = stt == SLOT_NONE ? QStringLiteral("—") : QStringLiteral("停诊");
         else
-          text = QString::number(h.remaining(doc, d, s));
+          text = QString::number(h.remaining(doc, day, s));
         auto* item = new QTableWidgetItem(text);
         item->setTextAlignment(Qt::AlignCenter);
         // 把「哪位医生 / 哪天 / 哪时段」记在格子上，点击时要用
         item->setData(Qt::UserRole, doc);
-        item->setData(Qt::UserRole + 1, d);
+        item->setData(Qt::UserRole + 1, day);
         item->setData(Qt::UserRole + 2, s);
         if (stt != SLOT_NONE && stt != SLOT_STOPPED) {
           const QColor c = slotColor(stt);
@@ -364,7 +381,7 @@ void SchedulePage::onCellActivated(int row, int col) {
     // 按医生视图：行 = 时段，列 = 天
     doctor = doctorCombo_->currentIndex();
     slot = row;
-    day = col;
+    day = weeks_->currentData().toInt() + col;
   } else {
     // 按科室视图：格子上记了医生/日/时段
     QTableWidgetItem* item = deptTable_->item(row, col);
@@ -373,7 +390,7 @@ void SchedulePage::onCellActivated(int row, int col) {
     day = item->data(Qt::UserRole + 1).toInt();
     slot = item->data(Qt::UserRole + 2).toInt();
   }
-  if (doctor < 0 || day < 0 || slot < 0) return;
+  if (doctor < 0 || !ClinicCalendar::editable(day) || slot < 0 || slot >= ClinicCalendar::kSlots) return;
 
   const SlotState ss = slotState(h, doctor, day, slot);
 
@@ -383,7 +400,7 @@ void SchedulePage::onCellActivated(int row, int col) {
     selDay_ = day;
     selSlot_ = slot;
     const bool assigned = (ss != SLOT_NONE);
-    selVersion_ = assigned ? h.slot(doctor, day, slot).version : -1;
+    selVersion_ = assigned ? h.scheduleAt(doctor, day, slot).version : -1;
     quotaBtn_->setEnabled(ss != SLOT_STOPPED);
     quotaBtn_->setText(assigned ? QStringLiteral("调整号源") : QStringLiteral("新增排班"));
     visits_->setRowCount(0);
@@ -398,7 +415,7 @@ void SchedulePage::onCellActivated(int row, int col) {
       for (int c = 0; c < cols.size(); ++c) visits_->setItem(r, c, new QTableWidgetItem(cols[c]));
     }
     impact_->setText(assigned ? QStringLiteral("有效预约 %1 条    ·    已用号源 %2 个（含已完成）    ·    可约 %3 个")
-        .arg(visits_->rowCount()).arg(h.slot(doctor, day, slot).booked).arg(h.remaining(doctor, day, slot))
+        .arg(visits_->rowCount()).arg(h.scheduleAt(doctor, day, slot).booked).arg(h.remaining(doctor, day, slot))
         : QStringLiteral("该时段未排班，可点击「新增排班」设置接诊上限。"));
     stopBtn_->setEnabled(assigned && ss != SLOT_STOPPED);
     resumeBtn_->setEnabled(assigned && ss == SLOT_STOPPED);
@@ -529,7 +546,7 @@ void SchedulePage::onShiftClicked() {
   QVector<int> cand;
   for (int i = 0; i < h.doctors.size(); ++i) {
     if (i == from || h.doctors[i].dept != dept) continue;
-    if (!h.hasSchedule(i, selDay_, selSlot_) || h.slot(i, selDay_, selSlot_).stopped) continue;
+    if (!h.hasSchedule(i, selDay_, selSlot_) || h.scheduleAt(i, selDay_, selSlot_).stopped) continue;
     if (h.remaining(i, selDay_, selSlot_) >= booked) cand.append(i);
   }
   if (cand.isEmpty()) {

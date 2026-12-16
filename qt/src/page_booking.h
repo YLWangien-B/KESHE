@@ -46,6 +46,7 @@ class BookingPage : public PageBase {
   QPushButton* referrals_[3]{};
   QComboBox* deptFilterCombo_ = nullptr;
   QComboBox* doctorCombo_ = nullptr;
+  QComboBox* weeks_ = nullptr;
   SlotGrid* grid_ = nullptr;
   QLabel* slotInfo_ = nullptr;
   QPushButton* bookBtn_ = nullptr;

@@ -38,6 +38,7 @@
 #include "qt_role.h"
 #include "qt_widgets.h"
 #include "shared_db.h"
+#include "service_queue.h"
 
 #include "page_about.h"
 #include "page_booking.h"
@@ -90,19 +91,25 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
   updateStatusSummary();
 
   // ---- 定时轮询共享区的写计数：另一端改了数据就刷新当前页 ----
+  lastClinicDay_ = ClinicCalendar::today();
+  Queue::expirePast(db());
   lastGeneration_ = shared::generation();
   updateNotices();
   pollTimer_ = new QTimer(this);
   connect(pollTimer_, &QTimer::timeout, this, [this]() {
     shared::beat();  // 顺便报心跳，让另一端知道本进程还活着
 
+    const int clinicDay = ClinicCalendar::today();
+    const bool dayChanged = clinicDay != lastClinicDay_;
+    if (dayChanged) Queue::expirePast(db());
     const uint32_t g = shared::generation();
     updateStatusSummary();
-    if (g == lastGeneration_) return;
+    if (g == lastGeneration_ && !dayChanged) return;
     if (QApplication::activeModalWidget()) {
       if (noticeDialogCall_) updateNotices();
       return;
     }
+    lastClinicDay_ = clinicDay;
     lastGeneration_ = g;
     const int page = currentPage();
     if (page >= 0 && pages_.size() > page && pages_[page] != nullptr) {

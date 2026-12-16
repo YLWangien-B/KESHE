@@ -63,6 +63,7 @@ class SlotGrid : public QWidget {
 
   // 指定要显示哪位医生（-1 表示未选择，整张表画灰）
   void setDoctor(int doctor);
+  void setFirstDay(int day);
   int doctor() const { return doctor_; }
 
   // 当前选中的格子
@@ -88,6 +89,7 @@ class SlotGrid : public QWidget {
   bool cellAt(int x, int y, int* day, int* slot) const;
 
   int doctor_ = -1;
+  int firstDay_ = 0;
   int selDay_ = 0;
   int selSlot_ = 0;
   int hoverDay_ = -1;
