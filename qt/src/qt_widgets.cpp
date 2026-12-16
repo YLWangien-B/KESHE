@@ -10,6 +10,8 @@
 #include <QPainter>
 #include <QTableWidget>
 #include <QToolTip>
+#include <QPushButton>
+#include <QVBoxLayout>
 
 #include "qt_common.h"
 #include "service_extra.h"
@@ -179,6 +181,28 @@ void SlotGrid::leaveEvent(QEvent*) {
 // =============================================================================
 //  排版小工具
 // =============================================================================
+EmptyState::EmptyState(const QString& title, const QString& detail, const QString& action, QWidget* parent)
+    : QFrame(parent) {
+  setProperty("panel", "empty");
+  setStyleSheet(QStringLiteral("QFrame[panel='empty']{background:white;border:1px solid #d9e0d9;border-radius:5px;}"));
+  auto* layout = new QVBoxLayout(this);
+  layout->setContentsMargins(24, 20, 24, 20);
+  layout->setSpacing(8);
+  layout->addStretch();
+  auto* heading = makePageTitle(title);
+  heading->setAlignment(Qt::AlignCenter);
+  heading->setStyleSheet(QStringLiteral("font-size:18px;font-weight:600;color:#20382d;"));
+  layout->addWidget(heading);
+  auto* hint = makeHint(detail);
+  hint->setAlignment(Qt::AlignCenter);
+  layout->addWidget(hint);
+  action_ = new QPushButton(action, this);
+  action_->setObjectName(QStringLiteral("primary"));
+  layout->addSpacing(4);
+  layout->addWidget(action_, 0, Qt::AlignHCenter);
+  layout->addStretch();
+}
+
 QLabel* makePageTitle(const QString& text) {
   auto* label = new QLabel(text);
   label->setStyleSheet(styleTitle());

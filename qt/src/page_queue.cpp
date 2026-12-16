@@ -19,6 +19,7 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 
+#include "qt_app.h"
 #include "qt_common.h"
 #include "qt_role.h"
 #include "service_queue.h"
@@ -103,13 +104,18 @@ QueuePage::QueuePage(QWidget* parent) : PageBase(parent) {
   // -------------------------------------------------------------------------
   //  患者端：只有「我的候诊」卡片
   // -------------------------------------------------------------------------
-  layout->addWidget(makeHint(QStringLiteral(
-      "到院后选中下面的一条预约，点「<b>签到排队</b>」即可进入候诊队列。"
-      "排队号、前面还有几人、有没有叫到你，这里会实时显示。"
-      "叫号与就诊由医生在诊室操作。")));
+  layout->addWidget(makeHint(QStringLiteral("到院后，用预约凭证签到并查看排队进度。")));
+  empty_ = new EmptyState(QStringLiteral("还没有待就诊预约"),
+      QStringLiteral("完成预约后，到院时可在这里签到、查看排队号和叫号进度。"),
+      QStringLiteral("去预约"), this);
+  empty_->setObjectName(QStringLiteral("queueEmpty"));
+  layout->addWidget(empty_, 1);
+  connect(empty_->action(), &QPushButton::clicked, this, [this]() {
+    if (auto* w = qobject_cast<MainWindow*>(window())) w->switchPage(PAGE_BOOK);
+  });
 
   // ---- 卡片 1：我的预约 ----
-  auto* myBox = new QGroupBox(QStringLiteral("我的预约"), this);
+  auto* myBox = myBox_ = new QGroupBox(QStringLiteral("我的预约"), this);
   auto* myLayout = new QVBoxLayout(myBox);
   myTable_ = new QTableWidget(myBox);
   setupReadOnlyTable(myTable_, 0, 5,
@@ -127,6 +133,7 @@ QueuePage::QueuePage(QWidget* parent) : PageBase(parent) {
   auto* btnRow = new QHBoxLayout();
   inBtn_ = new QPushButton(QStringLiteral("签到排队"), myBox);
   inBtn_->setDefault(true);
+  inBtn_->setObjectName(QStringLiteral("primary"));
   inBtn_->setMinimumWidth(130);
   btnRow->addWidget(inBtn_);
   btnRow->addStretch(1);
@@ -134,7 +141,7 @@ QueuePage::QueuePage(QWidget* parent) : PageBase(parent) {
   layout->addWidget(myBox, 1);
 
   // ---- 卡片 2：我的候诊状态 ----
-  auto* statusBox = new QGroupBox(QStringLiteral("我的候诊状态"), this);
+  auto* statusBox = statusBox_ = new QGroupBox(QStringLiteral("我的候诊状态"), this);
   auto* statusLayout = new QVBoxLayout(statusBox);
   queueStatus_ = new QLabel(statusBox);
   queueStatus_->setTextFormat(Qt::RichText);
@@ -258,19 +265,22 @@ void QueuePage::fillQueueTable() {
 void QueuePage::fillMyBookings() {
   Hospital& h = db();
   const int patient = state().patient;
-  if (patient < 0 || patient >= h.patients.size()) {
-    myTable_->setRowCount(0);
-    return;
-  }
-
   // 只列「已预约」和「已完成」的（取消/作废的不再出现在候诊视角里）
   QVector<int> rows;
+  bool hasActive = false;
   for (int i = 0; i < h.bookings.size(); ++i) {
     const Booking& b = h.bookings[i];
     if (b.patient != patient) continue;
     if (b.status != BOOKED && b.status != FINISHED) continue;
+    hasActive |= b.status == BOOKED;
     rows.append(i);
   }
+
+  empty_->setVisible(!hasActive);
+  myBox_->setTitle(hasActive ? QStringLiteral("我的预约") : QStringLiteral("已完成的就诊"));
+  myBox_->setVisible(!rows.isEmpty());
+  statusBox_->setVisible(hasActive);
+  inBtn_->setVisible(hasActive);
 
   const auto* old = myTable_->item(myTable_->currentRow(), 0);
   const int keep = state().jumpBooking >= 0 ? state().jumpBooking :

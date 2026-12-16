@@ -17,6 +17,7 @@
 #include "qt_widgets.h"
 
 class QComboBox;
+class QGroupBox;
 class QLabel;
 class QPushButton;
 class QTableWidget;
@@ -54,6 +55,9 @@ class QueuePage : public PageBase {
   QPushButton* finishBtn_ = nullptr;
 
   // ---- 患者端 ----
+  EmptyState* empty_ = nullptr;
+  QGroupBox* myBox_ = nullptr;
+  QGroupBox* statusBox_ = nullptr;
   QTableWidget* myTable_ = nullptr;  // 我的预约
   QLabel* queueStatus_ = nullptr;    // 我的候诊状态
   QPushButton* inBtn_ = nullptr;     // 签到排队

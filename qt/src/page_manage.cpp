@@ -95,6 +95,15 @@ ManagePage::ManagePage(QWidget* parent) : PageBase(parent) {
   table_->setColumnWidth(5, 100);
   table_->setColumnWidth(6, 92);
   layout->addWidget(table_, 1);
+  if (isPatient()) {
+    empty_ = new EmptyState(QStringLiteral("还没有预约记录"),
+        QStringLiteral("选好医生和时段后，预约凭证会显示在这里。"), QStringLiteral("去预约"), this);
+    empty_->setObjectName(QStringLiteral("manageEmpty"));
+    layout->addWidget(empty_, 1);
+    connect(empty_->action(), &QPushButton::clicked, this, [this]() {
+      if (auto* w = qobject_cast<MainWindow*>(window())) w->switchPage(PAGE_BOOK);
+    });
+  }
 
   connect(patientCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
           &ManagePage::onPatientChanged);
@@ -200,6 +209,13 @@ void ManagePage::fillTable() {
   // 不再 resizeColumnsToContents：它会把上面显式设好的列宽改回「按内容」，
   // 没数据时所有列都缩到表头宽度，比例反而更乱。
 
+  if (empty_) {
+    const bool hasRecords = !rows.isEmpty();
+    empty_->setVisible(!hasRecords);
+    table_->setVisible(hasRecords);
+    summary_->setVisible(hasRecords);
+    for (auto* b : {checkInBtn_, routeBtn_, moveBtn_, cancelBtn_, rateBtn_}) b->setVisible(hasRecords);
+  }
   if (rows.isEmpty()) {
     summary_->setText(QStringLiteral("%1 目前没有预约记录。")
                           .arg(patientName(h, patient)));

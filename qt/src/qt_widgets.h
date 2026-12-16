@@ -19,11 +19,13 @@
  * ========================================================================== */
 #pragma once
 
+#include <QFrame>
 #include <QWidget>
 
 #include "qt_state.h"
 
 class QLabel;
+class QPushButton;
 class QTableWidget;
 
 namespace qt {
@@ -38,6 +40,15 @@ class PageBase : public QWidget {
   // 页面被切到前台时调用：从 Hospital 重新读取数据、刷新控件。
   // 这是保留模式与立即模式最大的不同，见文件头说明。
   virtual void refreshPage() = 0;
+};
+
+class EmptyState : public QFrame {
+ public:
+  EmptyState(const QString& title, const QString& detail, const QString& action, QWidget* parent);
+  QPushButton* action() const { return action_; }
+
+ private:
+  QPushButton* action_ = nullptr;
 };
 
 // ------------------------------ 号源格子 ------------------------------

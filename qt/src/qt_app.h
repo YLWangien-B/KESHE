@@ -50,6 +50,7 @@ class MainWindow : public QMainWindow {
 
   // 切到某一页（菜单、工具栏、导航栏、跨页跳转都走这里）
   void switchPage(int page);
+  void showNotices();
   void showVisitRoute(int index);
   int currentPage() const;
 
@@ -73,7 +74,6 @@ class MainWindow : public QMainWindow {
   void buildStatusBar();
   void updateStatusSummary();
   void updateNotices();
-  void showNotices();
   QAction* callAction_ = nullptr;
   QPushButton* calledBtn_ = nullptr;
   int calledBooking_ = -1;

@@ -35,6 +35,11 @@ class BookingPage : public PageBase {
   void rebuildDoctorCombo();
   void updateSlotInfo();
 
+  QLabel* calendarHint_ = nullptr;
+  QLabel* legend_ = nullptr;
+  QPushButton* recoveryBtn_ = nullptr;
+  int recoveryPage_ = PAGE_BOOK;
+  int conflictingBooking_ = -1;
   QLabel* alternatives_ = nullptr;
   QLabel* referral_ = nullptr;
   QPushButton* options_[3]{};

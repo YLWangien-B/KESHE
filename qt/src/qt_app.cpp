@@ -228,6 +228,7 @@ void MainWindow::switchPage(int page) {
   syncingNav_ = false;
 
   highlightNav(gi);
+  if (noticeBanner_) updateNotices();
 
   if (statusPage_)
     statusPage_->setText(QStringLiteral("当前：") + QString::fromUtf8(pageTitle(page)));
@@ -628,7 +629,7 @@ void MainWindow::updateNotices() {
   callAction_->setVisible(!called.isEmpty());
   noticeBtn_->setText(unread ? QStringLiteral("预约提醒  (%1)").arg(unread) : QStringLiteral("预约提醒"));
   noticeBanner_->setText(QStringLiteral("%1 条未读    /    %2      查看详情  →").arg(unread).arg(latest));
-  noticeBanner_->setVisible(unread > 0);
+  noticeBanner_->setVisible(unread > 0 && currentPage() != PAGE_HOME);
 }
 
 void MainWindow::showNotices() {
@@ -726,6 +727,7 @@ void MainWindow::showNotices() {
   });
   if (!items.isEmpty()) list->setCurrentRow(0);
   dialog.exec();
+  if (currentPage() == PAGE_HOME) pages_[PAGE_HOME]->refreshPage();
   updateNotices();
 }
 

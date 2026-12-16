@@ -43,6 +43,7 @@ BookingPage::BookingPage(QWidget* parent) : PageBase(parent) {
 
   row->addWidget(new QLabel(QStringLiteral("医生："), this));
   doctorCombo_ = new QComboBox(this);
+  doctorCombo_->setPlaceholderText(QStringLiteral("暂无医生"));
   doctorCombo_->setMinimumWidth(300);
   row->addWidget(doctorCombo_);
   layout->addLayout(row);
@@ -51,13 +52,14 @@ BookingPage::BookingPage(QWidget* parent) : PageBase(parent) {
   body->setSpacing(18);
   auto* left = new QVBoxLayout;
   left->setSpacing(12);
-  left->addWidget(makeHint(QStringLiteral("本周排班    /    点击时段查看详情，格内数字为剩余号源与总号源。")));
+  calendarHint_ = makeHint(QStringLiteral("选择一个时段，查看剩余号源。"));
+  left->addWidget(calendarHint_);
   grid_ = new SlotGrid(this);
   left->addWidget(grid_);
-  auto* legend = makeHint(QStringLiteral(
+  legend_ = makeHint(QStringLiteral(
       "<span style='color:#2d644e'>● 可预约</span>　　 <span style='color:#80531b'>● 余号紧张</span>　　"
       "<span style='color:#9d3442'>● 已满</span>　　 灰色为不出诊或停诊"));
-  left->addWidget(legend);
+  left->addWidget(legend_);
   left->addSpacing(6);
   alternatives_ = new QLabel(this);
   left->addWidget(alternatives_);
@@ -92,6 +94,7 @@ BookingPage::BookingPage(QWidget* parent) : PageBase(parent) {
   side->setSpacing(12);
   side->addWidget(makeHint(QStringLiteral("预约详情")));
   slotInfo_ = new QLabel(this);
+  slotInfo_->setObjectName(QStringLiteral("bookingSlotInfo"));
   slotInfo_->setWordWrap(true);
   slotInfo_->setMinimumWidth(215);
   slotInfo_->setAlignment(Qt::AlignTop | Qt::AlignLeft);
@@ -101,6 +104,30 @@ BookingPage::BookingPage(QWidget* parent) : PageBase(parent) {
   bookBtn_->setObjectName(QStringLiteral("primary"));
   bookBtn_->setMinimumHeight(42);
   side->addWidget(bookBtn_);
+  recoveryBtn_ = new QPushButton(panel);
+  recoveryBtn_->setObjectName(QStringLiteral("primary"));
+  recoveryBtn_->setMinimumHeight(42);
+  side->addWidget(recoveryBtn_);
+  connect(recoveryBtn_, &QPushButton::clicked, this, [this]() {
+    if (recoveryPage_ == PAGE_MANAGE) {
+      state().jumpBooking = conflictingBooking_;
+      onShowMyBookings();
+      return;
+    }
+    if (recoveryPage_ != PAGE_BOOK) {
+      if (auto* w = qobject_cast<MainWindow*>(window())) w->switchPage(recoveryPage_);
+      return;
+    }
+    const auto& h = db();
+    const int selected = doctorCombo_->currentData().toInt();
+    BookingOps::Choice first{};
+    if (doctorCombo_->count() && selected >= 0 && selected < h.doctors.size() && !h.bookings.full() &&
+        BookingOps::choices(h, state().patient, h.doctors[selected].dept, &first, 1)) {
+      selectChoice(first.doctor, first.day, first.slot);
+    } else {
+      updateSlotInfo();
+    }
+  });
   myBookingsBtn_ = new QPushButton(QStringLiteral("查看我的预约"), this);
   myBookingsBtn_->setMinimumHeight(36);
   side->addWidget(myBookingsBtn_);
@@ -308,8 +335,23 @@ void BookingPage::updateSlotInfo() {
   referral_->hide();
   alternatives_->clear();
   bookBtn_->setEnabled(false);
-  if (!doctorCombo_->count()) {
-    slotInfo_->setText(QStringLiteral("该科室暂无医生，请选择其他科室。"));
+  bookBtn_->hide();
+  recoveryBtn_->hide();
+  conflictingBooking_ = -1;
+  myBookingsBtn_->show();
+  const bool hasDoctors = doctorCombo_->count() > 0;
+  grid_->setVisible(hasDoctors);
+  legend_->setVisible(hasDoctors);
+  calendarHint_->setText(hasDoctors ? QStringLiteral("选择一个时段，查看剩余号源。")
+                                    : QStringLiteral("当前科室没有医生排班可查看。"));
+  auto recovery = [this](const QString& label, int page) {
+    recoveryBtn_->setText(label);
+    recoveryPage_ = page;
+    recoveryBtn_->show();
+  };
+  if (!hasDoctors) {
+    slotInfo_->setText(QStringLiteral("该科室暂无医生。可更换科室，或重新按症状找科室。"));
+    recovery(QStringLiteral("按症状导诊"), PAGE_TRIAGE);
     return;
   }
   shared::Lock lock;
@@ -320,12 +362,12 @@ void BookingPage::updateSlotInfo() {
   const char* dup = BookingOps::sameSlotConflict(h, st.patient, day, slot);
   const bool available = !dup && h.remaining(doc, day, slot) > 0 && !h.bookings.full();
   bookBtn_->setEnabled(available);
-  bookBtn_->setText(available ? QStringLiteral("确认预约") : QStringLiteral("暂不可约"));
+  bookBtn_->setVisible(available);
   char rating[64];
   Rating::text(d, rating, sizeof(rating));
   QString reason = slotStateText(h, doc, day, slot);
-  if (dup) reason = QStringLiteral("同一时段已有凭证 %1，请换一个时间或在「我的」中改约。").arg(QString::fromUtf8(dup));
-  else if (h.bookings.full()) reason = QStringLiteral("预约记录已满，请联系服务台。");
+  if (h.bookings.full()) reason = QStringLiteral("预约记录已达容量上限，请联系服务台。");
+  else if (dup) reason = QStringLiteral("同一时段已有凭证 %1，请换一个时间或查看这张凭证。").arg(QString::fromUtf8(dup));
   const QString quota = h.hasSchedule(doc, day, slot) && ss != SLOT_STOPPED
       ? QStringLiteral("余 %1 / %2 号").arg(h.remaining(doc, day, slot)).arg(h.slot(doc, day, slot).quota)
       : QString();
@@ -338,6 +380,19 @@ void BookingPage::updateSlotInfo() {
            roomLabel(h, d.room).toHtmlEscaped(), timeText(day, slot), quota,
            available ? QStringLiteral("#2d644e") : QStringLiteral("#80531b"), reason));
   if (h.bookings.full()) return;
+  if (dup) {
+    for (int i = 0; i < h.bookings.size(); ++i)
+      if (h.bookings[i].ticket == dup) { conflictingBooking_ = i; break; }
+  }
+  if (!available) {
+    BookingOps::Choice first{};
+    if (conflictingBooking_ >= 0) {
+      recovery(QStringLiteral("查看冲突预约"), PAGE_MANAGE);
+      myBookingsBtn_->hide();
+    } else if (BookingOps::choices(h, st.patient, dept, &first, 1))
+      recovery(QStringLiteral("选最早可约时段"), PAGE_BOOK);
+    else recovery(QStringLiteral("查看其他科室"), PAGE_HOME);
+  }
 
   auto setOption = [](QPushButton* button, int doctor, int day, int slot, const QString& title) {
     button->setProperty("doctor", doctor);
