@@ -180,7 +180,7 @@ void QueuePage::refreshPage() {
   }
 
   if (isAdmin()) rebuildDoctorCombo();
-  if (isDoctor() && shownDay_ != ClinicCalendar::today()) {
+  if (isDoctor() && ClinicCalendar::demoPeriod() < 0 && shownDay_ != ClinicCalendar::today()) {
     shared::Lock lock;
     const auto& h = db();
     const int d = queueDoctor(h), today = ClinicCalendar::today();
@@ -232,7 +232,9 @@ int QueuePage::queueDoctor(const Hospital& h) const {
 }
 
 int QueuePage::queuePeriod() const {
-  return periodCombo_ ? periodCombo_->currentData().toInt() : -1;
+  if (!periodCombo_) return -1;
+  const int demo = ClinicCalendar::demoPeriod();
+  return demo >= 0 ? demo : periodCombo_->currentData().toInt();
 }
 
 int QueuePage::queueDay() const {
@@ -245,6 +247,11 @@ void QueuePage::fillQueueTable() {
   const int doctor = queueDoctor(h);
   const int day = queueDay(), period = queuePeriod();
   shownDay_ = day;
+  shownPeriod_ = period;
+  const bool followingClock = ClinicCalendar::demoPeriod() >= 0;
+  periodCombo_->setEnabled(!followingClock);
+  if (followingClock) periodCombo_->setCurrentIndex(period);
+  periodCombo_->setToolTip(followingClock ? QStringLiteral("班次由管理端演示时钟同步") : QString());
   const QString shiftName = day >= 0 ? timeText(day, period) : QStringLiteral("教学周候诊");
   if (clinic_) {
     clinic_->setText(doctor < 0 ? QStringLiteral("当前医生编号不可用，请向管理端核对。")
@@ -368,7 +375,8 @@ void QueuePage::fillMyBookings() {
 
     QString queueText;
     QColor queueColor(0x55, 0x65, 0x5D);
-    const Waiting* w = Queue::waitingFor(h, rows[r]);
+    const bool current = ClinicCalendar::currentVisit(b.day, b.slot);
+    const Waiting* w = current ? Queue::waitingFor(h, rows[r]) : nullptr;
     if (b.status == FINISHED) {
       queueText = QStringLiteral("已完成");
       queueColor = QColor(0x32, 0x70, 0x4C);
@@ -385,7 +393,7 @@ void QueuePage::fillMyBookings() {
     } else if (ClinicCalendar::dated(b.day) && b.day != ClinicCalendar::today()) {
       queueText = b.day < ClinicCalendar::today() ? QStringLiteral("已过预约日") : QStringLiteral("就诊日可签到");
     } else {
-      queueText = QStringLiteral("未签到");
+      queueText = current ? QStringLiteral("未签到") : QStringLiteral("请切换到预约班次");
     }
 
     const QStringList cells = {
@@ -454,6 +462,12 @@ void QueuePage::updateMyQueueStatus() {
     inBtn_->setEnabled(false);
     return;
   }
+  if (!ClinicCalendar::currentVisit(b.day, b.slot)) {
+    queueStatus_->setText(QStringLiteral("当前演示班次与预约不同。请在 %1 签到。")
+                              .arg(timeText(b.day, b.slot)));
+    inBtn_->setEnabled(false);
+    return;
+  }
   const Waiting* w = Queue::waitingFor(h, index);
   if (w == nullptr) {
     queueStatus_->setText(
@@ -508,7 +522,7 @@ void QueuePage::onCheckIn() {
 
   const int staffDay = queueDay(), staffPeriod = queuePeriod();
   if (!isPatient()) {
-    if (shownDay_ != staffDay) { refreshPage(); return; }
+    if (shownDay_ != staffDay || shownPeriod_ != staffPeriod) { refreshPage(); return; }
     QStringList items;
     QVector<int> candidates;
     QVector<int> patients;
@@ -564,8 +578,9 @@ void QueuePage::onCheckIn() {
   if (doctor < 0 || patient < 0 || booking < 0 ||
       (!isPatient() && (doctor != queueDoctor(h) || staffDay != queueDay() || staffPeriod != queuePeriod()))) return;
   const QueueResult r = Queue::checkIn(h, patient, doctor, booking);
-  if (r == QUEUE_WRONG_DAY) {
-    notifier().warn(QStringLiteral("仅可在预约日期签到"));
+  if (r == QUEUE_WRONG_DAY || r == QUEUE_WRONG_PERIOD) {
+    notifier().warn(r == QUEUE_WRONG_DAY ? QStringLiteral("仅可在预约日期签到")
+                                        : QStringLiteral("请切换到预约对应的演示班次"));
     refreshPage();
     return;
   }
@@ -605,7 +620,10 @@ void QueuePage::onCallNext() {
   Hospital& h = db();
   shared::Lock lock;
   const int doctor = queueDoctor(h);
-  if (doctor < 0 || shownDay_ != queueDay()) { refreshPage(); return; }
+  if (doctor < 0 || shownDay_ != queueDay() || shownPeriod_ != queuePeriod()) {
+    refreshPage();
+    return;
+  }
 
   int patient = -1;
   const QueueResult r = Queue::callNext(h, doctor, patient, queueDay(), queuePeriod());
@@ -647,7 +665,10 @@ void QueuePage::onPass() {
   Hospital& h = db();
   shared::Lock lock;
   const int doctor = queueDoctor(h);
-  if (doctor < 0 || shownDay_ != queueDay()) { refreshPage(); return; }
+  if (doctor < 0 || shownDay_ != queueDay() || shownPeriod_ != queuePeriod()) {
+    refreshPage();
+    return;
+  }
   const int patient = selectedQueuePatient(doctor);
   if (patient < 0) {
     notifier().warn(QStringLiteral("请先在队列表里选中一位患者，或先叫号"));
@@ -669,7 +690,10 @@ void QueuePage::onFinish() {
   Hospital& h = db();
   shared::Lock lock;
   const int doctor = queueDoctor(h);
-  if (doctor < 0 || shownDay_ != queueDay()) { refreshPage(); return; }
+  if (doctor < 0 || shownDay_ != queueDay() || shownPeriod_ != queuePeriod()) {
+    refreshPage();
+    return;
+  }
   const int patient = selectedQueuePatient(doctor);
   if (patient < 0) {
     notifier().warn(QStringLiteral("请先在队列表里选中一位患者，或先叫号"));

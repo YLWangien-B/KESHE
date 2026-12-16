@@ -13,6 +13,7 @@ enum QueueResult {
   QUEUE_FIRST_CALLED = 6,
   QUEUE_BAD_TICKET = 7,
   QUEUE_WRONG_DAY = 8,
+  QUEUE_WRONG_PERIOD = 9,
 };
 
 // 一条环形队列保存全院签到，按医生、日期和班次取各自的先入先出视图。
@@ -38,6 +39,7 @@ class Queue {
   }
 
   static void expirePast(Hospital& h) {
+    if (shared::demoClockAvailable()) return;
     const int today = ClinicCalendar::today();
     shared::Lock lock;
     bool changed = false;
@@ -71,7 +73,8 @@ class Queue {
     if (booking >= 0) {
       const auto& b = h.bookings[booking];
       if (b.status != BOOKED || b.patient != patient || b.doctor != doctor) return QUEUE_BAD_TICKET;
-      if (ClinicCalendar::dated(b.day) && b.day != ClinicCalendar::today()) return QUEUE_WRONG_DAY;
+      if (!ClinicCalendar::currentVisit(b.day, b.slot))
+        return b.day == ClinicCalendar::today() ? QUEUE_WRONG_PERIOD : QUEUE_WRONG_DAY;
       day = b.day;
       period = b.slot;
       if (h.visits.checkedIn[booking]) return QUEUE_DUP;
@@ -89,6 +92,7 @@ class Queue {
   static QueueResult callNext(Hospital& h, int doctor, int& patient, int day = -1, int period = -1) {
     shared::Lock lock;
     patient = -1;
+    if (!ClinicCalendar::currentVisit(day, period)) return QUEUE_WRONG_PERIOD;
     for (int i = 0; i < h.waiting.size(); ++i) {
       auto& w = h.waiting.at(i);
       if (!matches(h, w, doctor, day, period)) continue;
@@ -104,6 +108,7 @@ class Queue {
 
   static QueueResult finish(Hospital& h, int patient, int doctor, int day = -1, int period = -1) {
     shared::Lock lock;
+    if (!ClinicCalendar::currentVisit(day, period)) return QUEUE_WRONG_PERIOD;
     const int i = indexOf(h, patient, doctor, day, period);
     if (i < 0) return QUEUE_NOT_FOUND;
     const int booking = h.waitingBooking(h.waiting.at(i));
@@ -123,6 +128,7 @@ class Queue {
 
   static bool pass(Hospital& h, int patient, int doctor, int day = -1, int period = -1) {
     shared::Lock lock;
+    if (!ClinicCalendar::currentVisit(day, period)) return false;
     const int i = indexOf(h, patient, doctor, day, period);
     if (i < 0) return false;
     auto& w = h.waiting.at(i);

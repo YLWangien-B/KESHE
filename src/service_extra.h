@@ -190,7 +190,7 @@ inline int rank(const Hospital& h, int dept, int day, int slot, int* out, int ca
 //
 // 排班操作使用打开编辑框时的版本号，防止拿旧界面覆盖另一端刚完成的预约。
 namespace ScheduleOps {
-enum Result { SAVED, INVALID, CHANGED, STOPPED, TOO_SMALL };
+enum Result { SAVED, INVALID, CHANGED, STOPPED, TOO_SMALL, CALENDAR_FULL };
 inline Result setQuota(Hospital& h, int doctor, int day, int slot, int quota, int expectedVersion) {
   shared::Lock lock;
   if (doctor < 0 || doctor >= h.doctors.size() || !ClinicCalendar::editable(day) ||
@@ -205,7 +205,7 @@ inline Result setQuota(Hospital& h, int doctor, int day, int slot, int quota, in
   if (!cell.assigned) cell = ScheduleSlot{};
   cell.quota = quota;
   cell.assigned = true;
-  h.updateSchedule(doctor, day, slot, cell);
+  if (!h.updateSchedule(doctor, day, slot, cell)) return CALENDAR_FULL;
   shared::logOp(shared::OP_QUOTA, -1, doctor, quota);
   shared::bump();
   return SAVED;
@@ -223,6 +223,7 @@ enum Result {
   SHIFT_CHANGED = -5,
   SHIFT_OTHER_DEPT = -6,
   SHIFT_NO_ROOM = -4,     // 目标时段余号不够放下这些预约
+  SHIFT_CALENDAR_FULL = -7,
 };
 
 inline const char* resultText(int r) {
@@ -234,6 +235,7 @@ inline const char* resultText(int r) {
     case SHIFT_CHANGED: return "原时段的预约或签到已变化，请核对后再换班";
     case SHIFT_OTHER_DEPT: return "换班仅限同科室医生，转诊由患者自行选择";
     case SHIFT_NO_ROOM: return "目标时段余号不足以接收这些预约";
+    case SHIFT_CALENDAR_FULL: return "此演示已保存 28 个日期的排班变更，请另开一场隔离演示";
     default: return "未知错误";
   }
 }
@@ -282,6 +284,11 @@ inline ShiftResult transfer(Hospital& h, int fromDoctor, int day, int slot, int 
   }
   if (to.quota - to.booked < count) {
     r.result = SHIFT_NO_ROOM;
+    return r;
+  }
+
+  if (ClinicCalendar::dated(day) && h.calendarSlotForEdit(day) < 0) {
+    r.result = SHIFT_CALENDAR_FULL;
     return r;
   }
 
@@ -559,7 +566,7 @@ inline StopResult distribute(Hospital& h, int doctor, int day, int slot, bool pu
   if (s.stopped) { r.valid = false; return r; }
 
   s.stopped = true;
-  h.updateSchedule(doctor, day, slot, s);
+  if (!h.updateSchedule(doctor, day, slot, s)) { r.valid = false; return r; }
 
   // 注意：循环里会往 h.bookings 里追加新记录，所以先把原条数记下来，
   // 否则新记录也会被当成"受影响的预约"再处理一遍。
@@ -634,7 +641,7 @@ inline bool resume(Hospital& h, int doctor, int day, int slot) {
   if (!s.stopped) return false;
 
   s.stopped = false;
-  h.updateSchedule(doctor, day, slot, s);
+  if (!h.updateSchedule(doctor, day, slot, s)) return false;
   shared::logOp(shared::OP_RESUME, -1, doctor, 0);
   shared::bump();
   return true;

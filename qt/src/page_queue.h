@@ -57,6 +57,7 @@ class QueuePage : public PageBase {
   QComboBox* doctorCombo_ = nullptr;
   QComboBox* periodCombo_ = nullptr;
   int shownDay_ = -1;
+  int shownPeriod_ = -1;
   QTableWidget* table_ = nullptr;
   QLabel* summary_ = nullptr;
   QPushButton* callBtn_ = nullptr;

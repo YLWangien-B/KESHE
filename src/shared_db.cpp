@@ -34,11 +34,42 @@ HANDLE g_file = INVALID_HANDLE_VALUE;
 HANDLE g_map = nullptr;
 HANDLE g_mutex = nullptr;
 Block* g_block = nullptr;
+volatile LONG* g_demoClock = nullptr;
 
 // 单进程模式下的数据总库（与拆分之前的 db.cpp 行为一致）
 Hospital& localInstance() {
   static Hospital instance;
   return instance;
+}
+
+// 仅由隔离演示脚本显式标记的目录打开时钟。时钟文件独立于业务存档。
+bool openDemoClock(const char* dataDir) {
+  char path[MAX_PATH];
+  int n = std::snprintf(path, sizeof(path), "%s/.hospital-demo", dataDir);
+  if (n < 0 || n >= static_cast<int>(sizeof(path))) return true;
+  FILE* marker = std::fopen(path, "rb");
+  if (!marker) return true;
+  constexpr char signature[] = "hospital-demo-v1";
+  char contents[sizeof(signature)]{};
+  const bool ok = std::fread(contents, 1, sizeof(signature) - 1, marker) == sizeof(signature) - 1 &&
+                  std::strcmp(contents, signature) == 0;
+  std::fclose(marker);
+  if (!ok) return true;
+
+  n = std::snprintf(path, sizeof(path), "%s/demo-clock.bin", dataDir);
+  if (n < 0 || n >= static_cast<int>(sizeof(path))) return false;
+  HANDLE file = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return false;
+  LARGE_INTEGER size{};
+  const bool supported = GetFileSizeEx(file, &size) && (size.QuadPart == 0 || size.QuadPart == sizeof(LONG));
+  HANDLE map = supported ? CreateFileMappingW(file, nullptr, PAGE_READWRITE, 0, sizeof(LONG), nullptr)
+                         : nullptr;
+  CloseHandle(file);
+  if (!map) return false;
+  g_demoClock = static_cast<volatile LONG*>(MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(LONG)));
+  CloseHandle(map);
+  return g_demoClock != nullptr;
 }
 
 // 把布局信息写进文件头
@@ -282,12 +313,21 @@ bool open(const char* dataDir) {
                 static_cast<int>(sizeof(Block)), static_cast<int>(sizeof(Hospital)));
   }
 
+  const bool clockReady = openDemoClock(dataDir);
   ReleaseMutex(g_mutex);
-  return true;
+  if (!clockReady) {
+    std::printf("[共享] 无法打开隔离演示时钟。\n");
+    close();
+  }
+  return clockReady;
 }
 
 void close() {
   leave();
+  if (g_demoClock) {
+    UnmapViewOfFile(const_cast<LONG*>(g_demoClock));
+    g_demoClock = nullptr;
+  }
   if (g_block) {
     UnmapViewOfFile(g_block);
     g_block = nullptr;
@@ -307,6 +347,28 @@ void close() {
 }
 
 bool isOpen() { return g_block != nullptr; }
+
+bool demoClockAvailable() { return g_demoClock != nullptr; }
+
+int demoClockKey() {
+  const int key = g_demoClock ? InterlockedCompareExchange(g_demoClock, 0, 0) : 0;
+  const int day = key > 0 ? (key - 1) / ClinicCalendar::kSlots : 0;
+  return ClinicCalendar::dated(day) && ClinicCalendar::validDay(day) ? key : 0;
+}
+
+bool setDemoTime(int day, int period) {
+  Lock lock;
+  if (!g_demoClock || g_myPeer < 0 || g_block->peers[g_myPeer].role != ROLE_ADMIN) return false;
+  if (day != 0 && (!ClinicCalendar::dated(day) || !ClinicCalendar::validDay(day) ||
+                   period < 0 || period >= ClinicCalendar::kSlots)) return false;
+  const int key = day == 0 ? 0 : day * ClinicCalendar::kSlots + period + 1;
+  if (InterlockedExchange(g_demoClock, key) != key) {
+    ++g_block->hospital.versionClock;
+    bump();
+    FlushViewOfFile(const_cast<LONG*>(g_demoClock), sizeof(LONG));
+  }
+  return true;
+}
 
 // =============================================================================
 //  数据访问

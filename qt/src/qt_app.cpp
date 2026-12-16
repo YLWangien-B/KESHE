@@ -7,7 +7,11 @@
  * ========================================================================== */
 #include "qt_app.h"
 
+#include <QComboBox>
+#include <QDateEdit>
 #include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
 #include <QAction>
 #include <QSizePolicy>
 #include "service_extra.h"
@@ -340,6 +344,20 @@ void MainWindow::buildToolBar() {
   auto* spacer = new QWidget(bar);
   spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
   bar->addWidget(spacer);
+  if (shared::demoClockAvailable()) {
+    demoClockLabel_ = new QLabel(bar);
+    demoClockLabel_->setObjectName(QStringLiteral("demoClockLabel"));
+    demoClockLabel_->setStyleSheet(QStringLiteral(
+        "QLabel { color:#644923; background:#f6eddb; border:1px solid #e8d9b9;"
+        " border-radius:4px; padding:5px 8px; }"));
+    bar->addWidget(demoClockLabel_);
+    if (isAdmin()) {
+      auto* clock = new QPushButton(QStringLiteral("演示时钟…"), bar);
+      clock->setObjectName(QStringLiteral("demoClockControl"));
+      bar->addWidget(clock);
+      connect(clock, &QPushButton::clicked, this, &MainWindow::onShowDemoClock);
+    }
+  }
   if (isPatient()) {
     calledBtn_ = new QPushButton(bar);
     calledBtn_->setObjectName(QStringLiteral("calledButton"));
@@ -554,6 +572,76 @@ void MainWindow::onNotice(int kind, const QString& msg) {
   }
 }
 
+void MainWindow::onShowDemoClock() {
+  if (!isAdmin() || !shared::demoClockAvailable()) return;
+  QDialog dialog(this);
+  dialog.setWindowTitle(QStringLiteral("演示时钟"));
+  dialog.setObjectName(QStringLiteral("demoClockDialog"));
+  dialog.setMinimumWidth(390);
+  auto* layout = new QVBoxLayout(&dialog);
+  auto* form = new QFormLayout;
+  auto* date = new QDateEdit(clinicDate(ClinicCalendar::today()), &dialog);
+  date->setObjectName(QStringLiteral("demoDateInput"));
+  date->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
+  date->setDateRange(QDate(1970, 1, 1), QDate(9999, 12, 31));
+  date->setCalendarPopup(true);
+  date->setKeyboardTracking(false);
+  date->setMinimumWidth(150);
+  form->addRow(QStringLiteral("演示日期"), date);
+
+  auto* period = new QComboBox(&dialog);
+  period->setObjectName(QStringLiteral("demoPeriodInput"));
+  period->addItems({slotText(0), slotText(1)});
+  const int activePeriod = ClinicCalendar::demoPeriod();
+  period->setCurrentIndex(activePeriod >= 0 ? activePeriod : (QTime::currentTime().hour() >= 12 ? 1 : 0));
+  form->addRow(QStringLiteral("班次"), period);
+  layout->addLayout(form);
+
+  auto* shortcuts = new QHBoxLayout;
+  const auto advance = [date, period](int direction) {
+    const int next = period->currentIndex() + direction;
+    const int changeDay = next < 0 ? -1 : next >= ClinicCalendar::kSlots ? 1 : 0;
+    const QDate nextDate = date->date().addDays(changeDay);
+    if (!nextDate.isValid() || nextDate < date->minimumDate() || nextDate > date->maximumDate()) return;
+    date->setDate(nextDate);
+    period->setCurrentIndex((next + ClinicCalendar::kSlots) % ClinicCalendar::kSlots);
+  };
+  auto* previous = new QPushButton(QStringLiteral("前一班"), &dialog);
+  auto* next = new QPushButton(QStringLiteral("后一班"), &dialog);
+  auto* today = new QPushButton(QStringLiteral("本机今天"), &dialog);
+  shortcuts->addWidget(previous);
+  shortcuts->addWidget(next);
+  shortcuts->addWidget(today);
+  connect(previous, &QPushButton::clicked, &dialog, [advance]() { advance(-1); });
+  connect(next, &QPushButton::clicked, &dialog, [advance]() { advance(1); });
+  connect(today, &QPushButton::clicked, &dialog, [date]() { date->setDate(clinicDate(ClinicCalendar::localDay())); });
+  layout->addLayout(shortcuts);
+  layout->addWidget(makeHint(QStringLiteral("应用后，连接此演示目录的三个端会一起切换。")));
+
+  auto* buttons = new QDialogButtonBox(&dialog);
+  auto* apply = buttons->addButton(QStringLiteral("应用到三端"), QDialogButtonBox::AcceptRole);
+  apply->setObjectName(QStringLiteral("primary"));
+  apply->setDefault(true);
+  auto* reset = buttons->addButton(QStringLiteral("恢复本机时间"), QDialogButtonBox::ResetRole);
+  buttons->addButton(QStringLiteral("取消"), QDialogButtonBox::RejectRole);
+  layout->addWidget(buttons);
+  connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+  connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  constexpr int kLocalTimeResult = 2;
+  connect(reset, &QPushButton::clicked, &dialog, [&dialog]() { dialog.done(kLocalTimeResult); });
+  const int result = dialog.exec();
+  if (result == QDialog::Rejected) return;
+  const int day = result == kLocalTimeResult ? 0
+      : ClinicCalendar::kFirstDate + static_cast<int>(QDate(1970, 1, 1).daysTo(date->date()));
+  if (!shared::setDemoTime(day, period->currentIndex())) {
+    notifier().warn(QStringLiteral("无法调整当前演示的时钟。"));
+    return;
+  }
+  updateStatusSummary();
+  updateNotices();
+  onRefreshCurrentPage();
+}
+
 void MainWindow::onShowAboutDialog() {
   QMessageBox::about(
       this, QStringLiteral("关于"),
@@ -571,6 +659,12 @@ void MainWindow::onShowAboutDialog() {
 // =============================================================================
 void MainWindow::updateStatusSummary() {
   shared::Lock lock;
+  if (demoClockLabel_) {
+    const int period = ClinicCalendar::demoPeriod();
+    demoClockLabel_->setText(period < 0
+        ? QStringLiteral("演示模式 · 本机时间")
+        : QStringLiteral("演示 · %1").arg(timeText(ClinicCalendar::today(), period)));
+  }
   const Hospital& h = db();
   if (statusData_) {
     QString mode;

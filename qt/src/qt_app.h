@@ -63,6 +63,7 @@ class MainWindow : public QMainWindow {
   void onRefreshCurrentPage();
   void onNotice(int kind, const QString& msg);
   void onShowAboutDialog();
+  void onShowDemoClock();
 
  private:
   void buildMenus();
@@ -89,6 +90,7 @@ class MainWindow : public QMainWindow {
   QWidget* bottomBar_ = nullptr;    // 患者端底部标签栏
   QPlainTextEdit* log_ = nullptr;
   QMenu* viewMenu_ = nullptr;       // 「视图」菜单，停靠窗口的显示开关加在这里
+  QLabel* demoClockLabel_ = nullptr;
   QLabel* statusData_ = nullptr;    // 状态栏左侧：数据规模
   QLabel* statusPage_ = nullptr;    // 状态栏右侧：当前页 + 最新提示
 

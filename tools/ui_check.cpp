@@ -1,6 +1,7 @@
 // 测试入口与产品分离。使用 Qt 控件和真实信号槽，在独立的六文件样本上完成患者、管理和医生流程。
 #include <QApplication>
 #include <QCheckBox>
+#include <QDateEdit>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -398,6 +399,7 @@ static int adminFlow(MainWindow& w) {
   auto& h = db();
   const int today = ClinicCalendar::today();
   CHECK(w.currentPage() == PAGE_QUEUE);
+  CHECK(!w.findChild<QPushButton*>("demoClockControl") && !shared::setDemoTime(today, 0));
   w.switchPage(PAGE_BOOK);
   CHECK(w.currentPage() == PAGE_QUEUE);
   CHECK(BookingOps::create(h, 0, 0, today, 0).result == BookingOps::OK);
@@ -587,7 +589,7 @@ static int doctorFlow(MainWindow& w) {
 }
 
 template <class Ready>
-static bool until(Ready ready) {
+static bool until(Ready ready, int timeout = 5500) {
   QElapsedTimer elapsed;
   elapsed.start();
   do {
@@ -595,7 +597,7 @@ static bool until(Ready ready) {
     QEventLoop loop;
     QTimer::singleShot(75, &loop, &QEventLoop::quit);
     loop.exec();
-  } while (elapsed.elapsed() < 5500);
+  } while (elapsed.elapsed() < timeout);
   return ready();
 }
 
@@ -686,6 +688,137 @@ static int threeRoleFlow(MainWindow& w, const QString& path) {
   return 0;
 }
 
+static bool markClockCheck(const QString& path, const QString& name) {
+  QFile file(path + "/" + name);
+  return file.open(QIODevice::WriteOnly);
+}
+
+static bool clockShows(QWidget& w, int day, int period) {
+  const auto* label = w.findChild<QLabel*>("demoClockLabel");
+  return label && label->text().contains(timeText(day, period));
+}
+
+static bool changeClock(MainWindow& w, int day, int period, bool screenshot = false) {
+  bool done = false;
+  QTimer::singleShot(60, &w, [&]() {
+    auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+    if (!dialog || dialog->objectName() != "demoClockDialog") return;
+    auto* date = dialog->findChild<QDateEdit*>("demoDateInput");
+    auto* shift = dialog->findChild<QComboBox*>("demoPeriodInput");
+    if (day == 0) {
+      done = click(*dialog, "恢复本机时间");
+    } else if (date && shift) {
+      date->setDate(clinicDate(day));
+      shift->setCurrentIndex(period);
+      if (screenshot && (!click(*dialog, "后一班") || date->date() != clinicDate(day + 1) ||
+                         shift->currentIndex() != 0 || !click(*dialog, "前一班") ||
+                         date->date() != clinicDate(day) || shift->currentIndex() != period ||
+                         !shot(*dialog, "demo-clock"))) {
+        dialog->reject();
+        return;
+      }
+      done = click(*dialog, "应用到三端");
+    }
+    if (!done) dialog->reject();
+  });
+  return click(w, "演示时钟") && done;
+}
+
+static int clockPatient(MainWindow& w, const QString& path) {
+  auto& h = db();
+  const int day = ClinicCalendar::localDay() + 1, patient = state().patient, doctor = h.findDoctor("D1");
+  CHECK(!w.findChild<QPushButton*>("demoClockControl") && !shared::setDemoTime(day, 1));
+  const auto booking = BookingOps::create(h, patient, doctor, day, 1);
+  CHECK(booking.result == BookingOps::OK);
+  w.switchPage(PAGE_QUEUE);
+  const auto canCheckIn = [&]() {
+    for (const auto* button : w.findChildren<QPushButton*>())
+      if (button->text() == "签到排队") return button->isEnabled();
+    return false;
+  };
+  CHECK(!canCheckIn() && Queue::checkIn(h, patient, doctor, booking.index) == QUEUE_WRONG_DAY);
+  CHECK(markClockCheck(path, "booking-ready"));
+  CHECK(until([&]() { return clockShows(w, day, 0); }) && !canCheckIn() &&
+        Queue::checkIn(h, patient, doctor, booking.index) == QUEUE_WRONG_PERIOD);
+  CHECK(markClockCheck(path, "morning-seen"));
+  CHECK(until([&]() { return clockShows(w, day, 1) && canCheckIn(); }));
+  CHECK(click(w, "签到排队") && h.visits.checkedIn[booking.index]);
+
+  CHECK(until([&]() { return clockShows(w, day + ClinicCalendar::kDays, 1); }));
+  CHECK(h.visits.checkedIn[booking.index] && markClockCheck(path, "jump-seen"));
+  auto* called = w.findChild<QPushButton*>("calledButton");
+  CHECK(called && until([&]() { return clockShows(w, day, 1) && called->isVisible(); }));
+  CHECK(markClockCheck(path, "clock-call-seen"));
+  auto* tickets = w.findChild<QTableWidget*>("patientQueueTickets");
+  CHECK(tickets && until([&]() { return tickets->item(0, 4) && tickets->item(0, 4)->text() == "已完成"; }));
+  return 0;
+}
+
+static int clockDoctor(MainWindow& w, const QString& path) {
+  const int day = ClinicCalendar::localDay() + 1;
+  CHECK(!w.findChild<QPushButton*>("demoClockControl") && !shared::setDemoTime(day, 1));
+  auto* period = w.findChild<QComboBox*>("queuePeriod");
+  auto* queue = w.findChild<QTableWidget*>("staffQueue");
+  CHECK(period && queue && until([&]() {
+    return QFile::exists(path + "/clock-returned") && clockShows(w, day, 1) && !period->isEnabled() &&
+           period->currentIndex() == 1 && queue->item(0, 2) && queue->item(0, 2)->text() == "候诊";
+  }, 12000));
+  CHECK(click(w, "叫下一位"));
+  CHECK(until([&]() { return QFile::exists(path + "/clock-call-seen"); }));
+  CHECK(click(w, "就诊完成"));
+  return 0;
+}
+
+static int demoClockFlow(MainWindow& w, const QString& path) {
+  CHECK(shared::demoClockAvailable() && shared::demoClockKey() == 0);
+  QProcess patient, doctor;
+  const QString bin = QCoreApplication::applicationDirPath();
+  patient.start(bin + "/patient_check.exe", {"--clock-client", path});
+  doctor.start(bin + "/doctor_check.exe", {"--clock-client", path});
+  CHECK(patient.waitForStarted() && doctor.waitForStarted());
+
+  auto& h = db();
+  const int day = ClinicCalendar::localDay() + 1, doc = h.findDoctor("D1");
+  CHECK(until([&]() { return QFile::exists(path + "/booking-ready") && shared::alivePeers() == 2; }));
+  CHECK(ScheduleOps::setQuota(h, doc, day, 1, 8, h.scheduleAt(doc, day, 1).version) == ScheduleOps::SAVED);
+  CHECK(changeClock(w, day, 0));
+  CHECK(until([&]() { return QFile::exists(path + "/morning-seen"); }));
+
+  CHECK(changeClock(w, day, 1, true) && clockShows(w, day, 1));
+  CHECK(until([&]() { shared::Lock lock; return h.visits.checkedIn[0]; }));
+  const int future = day + ClinicCalendar::kDays;
+  CHECK(changeClock(w, future, 1));
+  CHECK(until([&]() { return QFile::exists(path + "/jump-seen"); }));
+  CHECK(ScheduleOps::setQuota(h, doc, future, 1, 7, h.scheduleAt(doc, future, 1).version) == ScheduleOps::SAVED);
+  CHECK(h.scheduleAt(doc, day, 1).quota == 8 && h.scheduleAt(doc, future, 1).quota == 7 && h.visits.checkedIn[0]);
+
+  CHECK(changeClock(w, day, 1) && markClockCheck(path, "clock-returned"));
+  CHECK(until([&]() { return patient.state() == QProcess::NotRunning && doctor.state() == QProcess::NotRunning; }));
+  std::printf("%s%s", patient.readAllStandardOutput().constData(), doctor.readAllStandardOutput().constData());
+  CHECK(patient.exitStatus() == QProcess::NormalExit && patient.exitCode() == 0 &&
+        doctor.exitStatus() == QProcess::NormalExit && doctor.exitCode() == 0);
+  CHECK(h.bookings[0].status == FINISHED);
+  // 本场演示改满日期槽时保留之前的日期，且时钟能随目录重新打开。
+  for (int offset = 1; offset < ClinicCalendar::kDays - 1; ++offset) {
+    const int target = day + offset;
+    const auto slot = h.scheduleAt(doc, target, 1);
+    CHECK(ScheduleOps::setQuota(h, doc, target, 1, 17, slot.assigned ? slot.version : -1) ==
+          ScheduleOps::SAVED);
+  }
+  const int lastDay = day + ClinicCalendar::kDays - 1;
+  const auto lastSlot = h.scheduleAt(doc, lastDay, 1);
+  CHECK(ScheduleOps::setQuota(h, doc, lastDay, 1, 17, lastSlot.assigned ? lastSlot.version : -1) ==
+        ScheduleOps::CALENDAR_FULL);
+  CHECK(h.scheduleAt(doc, day, 1).quota == 8 && h.scheduleAt(doc, future, 1).quota == 7);
+  shared::close();
+  CHECK(shared::open(state().dataDir) && shared::join(sharedRole()) &&
+        ClinicCalendar::today() == day && ClinicCalendar::demoPeriod() == 1);
+  CHECK(changeClock(w, 0, -1) && shared::demoClockKey() == 0 &&
+        ClinicCalendar::today() == ClinicCalendar::localDay() && Health::check(db()).ok());
+  std::printf("[PASS] shared demo clock, shift cutoff, backward jump and reset\n");
+  return 0;
+}
+
 static int migrationFlow(const QString& path, uint32_t version) {
   auto& h = db();
   const int today = ClinicCalendar::today();
@@ -735,7 +868,9 @@ int main(int argc, char** argv) {
   applyTheme(app);
   QTimer::singleShot(20000, &app, []() { qFatal("UI timeout waiting for a dialog"); });
   const auto args = app.arguments();
-  const bool handoff = args.size() == 3 && args[1] == "--handoff";
+  const bool clockClient = args.size() == 3 && args[1] == "--clock-client";
+  const bool handoff = clockClient || (args.size() == 3 && args[1] == "--handoff");
+  const bool demoClock = isAdmin() && args.contains("--demo-clock");
   QTemporaryDir dir("build/ui-check-XXXXXX");
   const QString path = handoff ? args[2] : QDir().relativeFilePath(dir.path());
   CHECK(dir.isValid() && QDir().mkpath("build/manual_shots"));
@@ -745,6 +880,10 @@ int main(int argc, char** argv) {
     const auto files = QDir("_test/data").entryList({"*.txt"}, QDir::Files);
     CHECK(files.size() == 6);
     for (const auto& name : files) CHECK(QFile::copy("_test/data/" + name, dir.filePath(name)));
+  }
+  if (demoClock) {
+    QFile marker(path + "/.hospital-demo");
+    CHECK(marker.open(QIODevice::WriteOnly) && marker.write("hospital-demo-v1") == 16);
   }
   std::snprintf(state().dataDir, sizeof(state().dataDir), "%s", path.toLocal8Bit().constData());
   CHECK(shared::open(state().dataDir) && shared::join(sharedRole()));
@@ -757,7 +896,7 @@ int main(int argc, char** argv) {
     CHECK(edit);
     edit->setText("INVALID-CODE");
     CHECK(click(login, "登录") && login.isVisible() && state().staffDoctorCode.isEmpty());
-    edit->setText(handoff ? "D3" : "D1");
+    edit->setText(handoff && !clockClient ? "D3" : "D1");
     CHECK(click(login, "登录") && login.result() == QDialog::Accepted);
   }
   if (isPatient()) {
@@ -773,7 +912,9 @@ int main(int argc, char** argv) {
   w.afterLoad();
   QApplication::processEvents();
   int result = 0;
-  if (handoff) result = isDoctor() ? doctorHandoff(w, path) : patientHandoff(w, path);
+  if (clockClient) result = isDoctor() ? clockDoctor(w, path) : clockPatient(w, path);
+  else if (demoClock) result = demoClockFlow(w, path);
+  else if (handoff) result = isDoctor() ? doctorHandoff(w, path) : patientHandoff(w, path);
   else if (isAdmin()) result = args.contains("--roles") ? threeRoleFlow(w, path) : adminFlow(w);
   else if (isDoctor()) result = doctorFlow(w);
   else result = patientFlow(w) || liveUpdatesFlow(w);

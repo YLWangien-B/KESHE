@@ -248,6 +248,8 @@ void SchedulePage::onEditQuota() {
   if (result == ScheduleOps::SAVED) {
     notifier().ok(QStringLiteral("%1 %2 已设置为 %3 个号")
         .arg(doctorName(h, doc), timeText(day, slot)).arg(quota));
+  } else if (result == ScheduleOps::CALENDAR_FULL) {
+    notifier().warn(QStringLiteral("此演示已保存 28 个日期的排班变更，请另开一场隔离演示。"));
   } else {
     QMessageBox::warning(this, title, QStringLiteral("排班或已用号源发生变化，请核对最新数据后重试。"));
   }

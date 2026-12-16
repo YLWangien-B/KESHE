@@ -16,16 +16,16 @@ static QString u8(const char* s) { return QString::fromUtf8(s); }
 
 VisitFocus nextVisit(const Hospital& h, int patient) {
   VisitFocus result;
-  int bestPriority = 4;
+  int bestPriority = 5;
   int bestTime = 0;
   const int today = ClinicCalendar::today();
   for (int i = 0; i < h.bookings.size(); ++i) {
     const auto& b = h.bookings[i];
     if (b.patient != patient || b.status != BOOKED) continue;
-    const Waiting* waiting = Queue::waitingFor(h, i);
+    const bool current = ClinicCalendar::currentVisit(b.day, b.slot);
+    const Waiting* waiting = current ? Queue::waitingFor(h, i) : nullptr;
     const bool past = ClinicCalendar::dated(b.day) && b.day < today;
-    if (past) waiting = nullptr;
-    const int priority = past ? 3 : waiting ? (waiting->calledCount ? 0 : 1) : 2;
+    const int priority = waiting ? (waiting->calledCount ? 0 : 1) : current ? 2 : past ? 4 : 3;
     const int order = b.day * kMaxSlot + b.slot;
     if (priority < bestPriority || (priority == bestPriority && order < bestTime)) {
       bestPriority = priority;

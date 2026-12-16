@@ -127,7 +127,7 @@ struct VisitState {
   unsigned readThrough[kMaxPatient]{};
 };
 
-// 每个日期只保存手工变更。日历滚动时，槽仍须核对日期键才能复用。
+// 每个日期只保存手工变更。日常运行可复用过去的槽，演示跳日保留已有变更。
 struct DailyChange {
   int quota = 0;  // 0 表示沿用星期模板
   int version = 0;
@@ -254,9 +254,9 @@ class Hospital {
     if (period >= ClinicCalendar::kSlots) return result;
     result.assigned = base.assigned;
     result.quota = base.assigned ? base.quota : 0;
-    const auto& row = datedVisits.days[day % ClinicCalendar::kDays];
-    if (row.day == day) {
-      const auto& change = row.changes[doctor][period];
+    const int index = calendarIndex(day);
+    if (index >= 0) {
+      const auto& change = datedVisits.days[index].changes[doctor][period];
       if (change.quota) {
         result.quota = change.quota;
         result.assigned = true;
@@ -285,22 +285,44 @@ class Hospital {
     return s.assigned && !s.stopped && s.quota > s.booked ? s.quota - s.booked : 0;
   }
 
-  DailyChange& changeOn(int doctor, int day, int period) {
-    auto& row = datedVisits.days[day % ClinicCalendar::kDays];
+  int calendarIndex(int day) const {
+    const int preferred = day % ClinicCalendar::kDays;
+    if (datedVisits.days[preferred].day == day) return preferred;
+    for (int i = 0; i < ClinicCalendar::kDays; ++i)
+      if (datedVisits.days[i].day == day) return i;
+    return -1;
+  }
+
+  int calendarSlotForEdit(int day) const {
+    int index = calendarIndex(day);
+    if (index >= 0) return index;
+    const int preferred = day % ClinicCalendar::kDays;
+    if (!datedVisits.days[preferred].day) return preferred;
+    for (int i = 0; i < ClinicCalendar::kDays; ++i)
+      if (!datedVisits.days[i].day) return i;
+    if (shared::demoClockAvailable()) return -1;
+    const int start = ClinicCalendar::today();
+    for (int i = 0; i < ClinicCalendar::kDays; ++i)
+      if (datedVisits.days[i].day < start || datedVisits.days[i].day >= start + ClinicCalendar::kDays)
+        return i;
+    return -1;
+  }
+
+  bool updateSchedule(int doctor, int day, int period, ScheduleSlot current) {
+    if (!ClinicCalendar::dated(day)) {
+      current.version = ++versionClock;
+      slot(doctor, day, period) = current;
+      return true;
+    }
+    const int index = calendarSlotForEdit(day);
+    if (index < 0) return false;
+    auto& row = datedVisits.days[index];
     if (row.day != day) {
       row = CalendarDay{};
       row.day = day;
     }
-    return row.changes[doctor][period];
-  }
-
-  void updateSchedule(int doctor, int day, int period, ScheduleSlot current) {
-    current.version = ++versionClock;
-    if (ClinicCalendar::dated(day)) {
-      changeOn(doctor, day, period) = {current.quota, current.version, current.stopped};
-    } else {
-      slot(doctor, day, period) = current;
-    }
+    row.changes[doctor][period] = {current.quota, ++versionClock, current.stopped};
+    return true;
   }
 
   void bookingChanged(int index, int delta = 0) {

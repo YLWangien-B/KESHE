@@ -137,6 +137,9 @@ void close();
 // 是否已处于共享模式
 bool isOpen();
 
+// 仅标记的演示目录拥有独立时钟。day=0 恢复使用本机时间。
+bool setDemoTime(int day, int period);
+
 // 当前数据总库。共享模式下就是共享区里那一份；否则是进程内的静态实例。
 Hospital& hospital();
 

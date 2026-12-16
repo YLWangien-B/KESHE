@@ -5,6 +5,7 @@ rem Default: use local data. clean: NEW isolated demo, never remove current stat
 rem prepare: same setup as clean, without launching windows (used by checks).
 if not exist build mkdir build
 set "DATASET=data"
+if /I "%~1"=="prepare-clock" goto fresh
 if /I "%~1"=="prepare" goto fresh
 if /I "%~1"=="clean" goto fresh
 if not "%~1"=="" exit /b 1
@@ -22,6 +23,9 @@ for %%F in (depts doctors layout patients schedules symptoms) do (
 )
 echo %DATASET%
 if /I "%~1"=="prepare" exit /b 0
+> "%DATASET%\.hospital-demo" echo hospital-demo-v1
+if errorlevel 1 exit /b 1
+if /I "%~1"=="prepare-clock" exit /b 0
 
 :launch
 if not exist "build\patient.exe" goto compile

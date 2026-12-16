@@ -196,7 +196,7 @@ void HomePage::refreshVisit() {
     } else if (ClinicCalendar::dated(booking.day) && booking.day < ClinicCalendar::today()) {
       action(QStringLiteral("已过预约日期"), appointment,
              QStringLiteral("查看或改约"), PAGE_MANAGE, QStringLiteral("查看号源"), PAGE_BOOK);
-    } else if (ClinicCalendar::dated(booking.day) && booking.day > ClinicCalendar::today()) {
+    } else if (!ClinicCalendar::currentVisit(booking.day, booking.slot)) {
       action(QStringLiteral("下一次就诊"), appointment,
              QStringLiteral("查看预约"), PAGE_MANAGE, QStringLiteral("怎么去"), PAGE_ROUTE);
     } else {
