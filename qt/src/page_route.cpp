@@ -7,11 +7,11 @@
 #include <QComboBox>
 #include <QInputDialog>
 #include <QHBoxLayout>
-#include <QHeaderView>
+#include <QFrame>
+#include <QListWidget>
 #include <QLabel>
 #include <QPushButton>
 #include <QSplitter>
-#include <QTableWidget>
 #include <QVBoxLayout>
 
 #include "floor_plan.h"
@@ -21,105 +21,117 @@
 #include "service.h"
 
 namespace qt {
+namespace {
+int roomSelection(const QComboBox* combo) {
+  return combo->currentIndex() < 0 ? -1 : combo->currentData().toInt();
+}
+}
+
 
 RoutePage::RoutePage(QWidget* parent) : PageBase(parent) {
   auto* layout = new QVBoxLayout(this);
+  layout->setContentsMargins(20, 16, 20, 14);
+  layout->setSpacing(12);
+  auto* heading = new QHBoxLayout;
+  heading->addWidget(makePageTitle(QStringLiteral("院内导航")));
+  heading->addStretch();
+  if (isPatient()) {
+    auto* import = new QPushButton(QStringLiteral("导入预约诊室"), this);
+    heading->addWidget(import);
+    connect(import, &QPushButton::clicked, this, &RoutePage::onImportDestination);
+  }
+  layout->addLayout(heading);
 
-  layout->addWidget(makePageTitle(QStringLiteral("就诊路线")));
-  layout->addWidget(makeHint(QStringLiteral(
-      "可从预约导入诊室，或在平面图中点选起点、按住 Shift 点选终点。跨楼层时可切换为只乘电梯。")));
-
-  // ---- 查询行 ----
-  auto* row = new QHBoxLayout();
-  row->addWidget(new QLabel(QStringLiteral("起点："), this));
+  auto* row = new QHBoxLayout;
+  row->addWidget(new QLabel(QStringLiteral("起点"), this));
   fromCombo_ = new QComboBox(this);
-  fromCombo_->setMinimumWidth(240);
-  row->addWidget(fromCombo_);
-
-  row->addWidget(new QLabel(QStringLiteral("终点："), this));
   toCombo_ = new QComboBox(this);
-  toCombo_->setMinimumWidth(240);
-  row->addWidget(toCombo_);
-
-  auto* queryBtn = new QPushButton(QStringLiteral("查询路线"), this);
-  queryBtn->setDefault(true);
-  queryBtn->setObjectName(QStringLiteral("primary"));
-  row->addWidget(queryBtn);
+  for (auto* combo : {fromCombo_, toCombo_}) {
+    combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    combo->setMinimumContentsLength(11);
+    combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  }
+  row->addWidget(fromCombo_, 1);
   auto* swapBtn = new QPushButton(QStringLiteral("交换起终点"), this);
   row->addWidget(swapBtn);
-
-  // 患者端专用：从自己的预约里选一条，终点自动填成那位医生的诊室。
-  // 省得患者再去 48 个房间里翻"我该去哪个诊室"。
-  if (isPatient()) {
-    auto* importBtn = new QPushButton(QStringLiteral("导入目的地"), this);
-    importBtn->setToolTip(
-        QStringLiteral("从「我的预约」里选一条，自动把该医生的诊室设为终点并算出路线"));
-    row->addWidget(importBtn);
-    connect(importBtn, &QPushButton::clicked, this, &RoutePage::onImportDestination);
-  }
-  row->addStretch(1);
-
+  row->addWidget(new QLabel(QStringLiteral("终点"), this));
+  row->addWidget(toCombo_, 1);
+  auto* queryBtn = new QPushButton(QStringLiteral("查询路线"), this);
+  queryBtn->setObjectName(QStringLiteral("primary"));
+  row->addWidget(queryBtn);
   layout->addLayout(row);
-  auto* options = new QHBoxLayout();
+
+  auto* options = new QHBoxLayout;
   liftOnly_ = new QCheckBox(QStringLiteral("跨层只乘电梯"), this);
   liftOnly_->setObjectName(QStringLiteral("liftOnly"));
   options->addWidget(liftOnly_);
   options->addStretch();
-  connect(liftOnly_, &QCheckBox::toggled, this, [this]() {
-    if (fromCombo_->count() && toCombo_->count()) applyRouteQuery();
-  });
-  showCodeCheck_ = new QCheckBox(QStringLiteral("方块显示房间号"), this);
+  showCodeCheck_ = new QCheckBox(QStringLiteral("房间号优先"), this);
   showCodeCheck_->setChecked(true);
   options->addWidget(showCodeCheck_);
   layout->addLayout(options);
 
-  // ---- 明细 + 平面图（可拖动分隔）----
   auto* splitter = new QSplitter(Qt::Horizontal, this);
-
-  // 左：路线明细
-  auto* left = new QWidget(splitter);
-  auto* leftLayout = new QVBoxLayout(left);
-  leftLayout->setContentsMargins(0, 0, 0, 0);
-  summary_ = new QLabel(left);
+  auto* instructions = new QFrame(splitter);
+  instructions->setObjectName(QStringLiteral("routeInstructions"));
+  instructions->setStyleSheet(QStringLiteral(
+      "#routeInstructions{background:white;border:1px solid #d9e2da;border-radius:5px;}"
+      "#routeSteps{border:0;} #routeSteps::item{padding:8px;border-bottom:1px solid #e5ebe5;}"
+      "#routeSteps::item:selected{background:#e1eee6;color:#214c39;border-left:3px solid #285d48;}"));
+  instructions->setMinimumWidth(250);
+  auto* guide = new QVBoxLayout(instructions);
+  guide->setContentsMargins(14, 13, 14, 12);
+  summary_ = new QLabel(instructions);
   summary_->setWordWrap(true);
-  summary_->setStyleSheet(QStringLiteral("font-weight:bold;color:#6ec87e;"));
-  leftLayout->addWidget(summary_);
+  summary_->setStyleSheet(QStringLiteral("font-size:17px;font-weight:bold;color:#254a3a;"));
+  guide->addWidget(summary_);
+  steps_ = new QListWidget(instructions);
+  steps_->setObjectName(QStringLiteral("routeSteps"));
+  steps_->setWordWrap(true);
+  steps_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  guide->addWidget(steps_, 1);
 
-  stepTable_ = new QTableWidget(left);
-  setupReadOnlyTable(stepTable_, 0, 5,
-                     {QStringLiteral(""), QStringLiteral("房间号"), QStringLiteral("位置"),
-                      QStringLiteral("楼层"), QStringLiteral("累计距离")});
-  stepTable_->setColumnWidth(0, 50);
-  stepTable_->setColumnWidth(1, 70);
-  stepTable_->setColumnWidth(2, 240);
-  stepTable_->setColumnWidth(3, 110);
-  stepTable_->setColumnWidth(4, 110);
-  leftLayout->addWidget(stepTable_, 1);
+  auto* map = new QWidget(splitter);
+  auto* mapLayout = new QVBoxLayout(map);
+  mapLayout->setContentsMargins(0, 0, 0, 0);
+  auto* playbackBar = new QHBoxLayout;
+  play_ = new QPushButton(QStringLiteral("播放路线"), this);
+  play_->setObjectName(QStringLiteral("routePlay"));
+  play_->setEnabled(false);
+  playbackHint_ = makeHint(QString());
+  playbackHint_->setObjectName(QStringLiteral("routePlaybackStatus"));
+  playbackBar->addWidget(play_);
+  playbackBar->addWidget(playbackHint_, 1);
+  mapLayout->addLayout(playbackBar);
 
-  floorGuide_ = new QLabel(left);
-  floorGuide_->setWordWrap(true);
-  floorGuide_->setStyleSheet(styleHint());
-  leftLayout->addWidget(floorGuide_);
-
-  splitter->addWidget(left);
-
-  // 右：平面图 + 图例
-  auto* right = new QWidget(splitter);
-  auto* rightLayout = new QVBoxLayout(right);
-  rightLayout->setContentsMargins(0, 0, 0, 0);
-  plan_ = new FloorPlanView(right);
-  plan_->setMinimumHeight(300);
-  rightLayout->addWidget(plan_, 1);
-  legend_ = new FloorLegend(right);
-  rightLayout->addWidget(legend_, 0);
-
-  auto* tip = makeHint(QStringLiteral("直接点击房间 = 设为起点    Shift+点击 = 设为终点"));
-  rightLayout->addWidget(tip);
-  splitter->addWidget(right);
-  splitter->setStretchFactor(0, 4);
-  splitter->setStretchFactor(1, 6);
-
+  plan_ = new FloorPlanView(map);
+  plan_->setMinimumHeight(270);
+  mapLayout->addWidget(plan_, 1);
+  auto* key = makeHint(QStringLiteral(
+      "<b style='color:#166e62'>━━ 步行</b>　 <b style='color:#7658a0'>┅┅ 换层</b>　 ● 播放位置"
+      "　　　 点房间设起点 · Shift 点击设终点 · Ctrl 滚轮缩放"));
+  mapLayout->addWidget(key);
+  splitter->addWidget(instructions);
+  splitter->addWidget(map);
+  splitter->setStretchFactor(0, 0);
+  splitter->setStretchFactor(1, 1);
+  splitter->setSizes({262, 800});
   layout->addWidget(splitter, 1);
+
+  connect(liftOnly_, &QCheckBox::toggled, this, [this]() {
+    if (fromCombo_->count() && toCombo_->count()) applyRouteQuery();
+  });
+  connect(play_, &QPushButton::clicked, plan_, &FloorPlanView::togglePlayback);
+  connect(steps_, &QListWidget::currentRowChanged, plan_, &FloorPlanView::seekStep);
+  connect(plan_, &FloorPlanView::playbackChanged, this, [this](int step, bool playing, bool end) {
+    play_->setEnabled(plan_->hasPlayback());
+    play_->setText(playing ? QStringLiteral("暂停") : end ? QStringLiteral("重播路线")
+                                                          : plan_->isPaused() ? QStringLiteral("继续播放") : QStringLiteral("播放路线"));
+    playbackHint_->setText(step >= 0 && step < directions_.size()
+        ? directions_[step] : QStringLiteral("查询后可播放路线，或选择左侧某一步。"));
+    QSignalBlocker block(steps_);
+    steps_->setCurrentRow(step);
+  });
 
   connect(queryBtn, &QPushButton::clicked, this, &RoutePage::onQuery);
   connect(swapBtn, &QPushButton::clicked, this, &RoutePage::onSwap);
@@ -151,14 +163,11 @@ void RoutePage::refreshPage() {
   syncing_ = true;
   setComboByRoom(fromCombo_, st.routeFrom);
   setComboByRoom(toCombo_, st.routeTo);
-  if (fromCombo_->count() > 1 && fromCombo_->currentData().toInt() == toCombo_->currentData().toInt()) {
-    // 起终点相同：把终点挪到列表最后一项（下标换算后仍然不同）
-    toCombo_->setCurrentIndex(toCombo_->count() - 1);
-  }
+  if (st.routeTo < 0) toCombo_->setCurrentIndex(-1);
   syncing_ = false;
 
-  st.routeFrom = fromCombo_->currentData().toInt();
-  st.routeTo = toCombo_->currentData().toInt();
+  st.routeFrom = roomSelection(fromCombo_);
+  st.routeTo = roomSelection(toCombo_);
 
   if (st.jumpToRoom) {
     st.jumpToRoom = false;
@@ -172,8 +181,8 @@ void RoutePage::refreshPage() {
 // 起终点下拉框：按楼层分组列出全部房间
 void RoutePage::fillRoomCombos() {
   Hospital& h = db();
-  const int keepFrom = fromCombo_->currentData().toInt();
-  const int keepTo = toCombo_->currentData().toInt();
+  const int keepFrom = roomSelection(fromCombo_);
+  const int keepTo = state().routeTo;
 
   QSignalBlocker b1(fromCombo_);
   QSignalBlocker b2(toCombo_);
@@ -182,9 +191,12 @@ void RoutePage::fillRoomCombos() {
   for (int floor = 0; floor < kMaxFloor; ++floor) {
     for (int i = 0; i < h.rooms.size(); ++i) {
       if (h.rooms[i].floor != floor) continue;
-      const QString text = QStringLiteral("%1 · %2 %3").arg(floorText(floor),
-                                                            QString::fromUtf8(h.rooms[i].code),
-                                                            QString::fromUtf8(h.rooms[i].name));
+        const auto& r = h.rooms[i];
+      const auto code = QString::fromUtf8(r.code);
+      const auto floorName = floorText(r.floor);
+      const auto name = QString::fromUtf8(r.name);
+      const auto text = QStringLiteral("%1 · %2").arg(code, name.startsWith(floorName)
+          ? name : floorName + QLatin1Char(' ') + name);
       fromCombo_->addItem(text, i);
       toCombo_->addItem(text, i);
     }
@@ -195,7 +207,7 @@ void RoutePage::fillRoomCombos() {
     int target = 0;
     for (int k = 0; k < c->count(); ++k)
       if (c->itemData(k).toInt() == want) target = k;
-    c->setCurrentIndex(target);
+    c->setCurrentIndex(want < 0 ? -1 : target);
   };
   restore(fromCombo_, keepFrom);
   restore(toCombo_, keepTo);
@@ -203,7 +215,7 @@ void RoutePage::fillRoomCombos() {
 
 void RoutePage::onFromChanged(int) {
   if (syncing_) return;
-  state().routeFrom = fromCombo_->currentData().toInt();
+  state().routeFrom = roomSelection(fromCombo_);
   state().routeValid = false;  // 起终点变了，旧结果作废
   fillRouteTable();
   syncPlanToState();
@@ -211,7 +223,7 @@ void RoutePage::onFromChanged(int) {
 
 void RoutePage::onToChanged(int) {
   if (syncing_) return;
-  state().routeTo = toCombo_->currentData().toInt();
+  state().routeTo = roomSelection(toCombo_);
   state().routeValid = false;
   fillRouteTable();
   syncPlanToState();
@@ -219,11 +231,13 @@ void RoutePage::onToChanged(int) {
 
 void RoutePage::onSwap() {
   QtState& st = state();
-  const int a = fromCombo_->currentIndex();
+  if (fromCombo_->currentIndex() < 0 || toCombo_->currentIndex() < 0) return;
+  const QSignalBlocker a(fromCombo_), b(toCombo_);
+  const int previousStart = fromCombo_->currentIndex();
   fromCombo_->setCurrentIndex(toCombo_->currentIndex());
-  toCombo_->setCurrentIndex(a);
-  st.routeFrom = fromCombo_->currentData().toInt();
-  st.routeTo = toCombo_->currentData().toInt();
+  toCombo_->setCurrentIndex(previousStart);
+  st.routeFrom = roomSelection(fromCombo_);
+  st.routeTo = roomSelection(toCombo_);
   applyRouteQuery();
 }
 
@@ -302,14 +316,15 @@ void RoutePage::onQuery() { applyRouteQuery(); }
 void RoutePage::applyRouteQuery() {
   Hospital& h = db();
   QtState& st = state();
-  st.routeFrom = fromCombo_->currentData().toInt();
-  st.routeTo = toCombo_->currentData().toInt();
+  st.routeFrom = roomSelection(fromCombo_);
+  st.routeTo = roomSelection(toCombo_);
 
-  if (st.routeFrom == st.routeTo || !fromCombo_->count() || !toCombo_->count()) {
+  if (st.routeFrom == st.routeTo || st.routeFrom < 0 || st.routeTo < 0 ||
+      !fromCombo_->count() || !toCombo_->count()) {
     st.routeValid = false;
     fillRouteTable();
-    summary_->setText(fromCombo_->count() ? QStringLiteral("起点与终点相同，已在目的地。")
-                                          : QStringLiteral("未加载可用房间。"));
+    if (st.routeFrom >= 0 && st.routeFrom == st.routeTo)
+      summary_->setText(QStringLiteral("起终点相同，已在目的地"));
     syncPlanToState();
     return;
   }
@@ -348,67 +363,48 @@ void RoutePage::fillRouteTable() {
   Hospital& h = db();
   QtState& st = state();
 
+  QSignalBlocker block(steps_);
+  steps_->clear();
+  directions_.clear();
   if (!st.routeValid) {
-    summary_->setText(QStringLiteral("选好起点和终点后点「查询路线」，或直接点右侧平面图上的房间。"));
-    stepTable_->setRowCount(0);
-    floorGuide_->setText(QString());
+    summary_->setText(QStringLiteral("路线步骤"));
+    auto* item = new QListWidgetItem(QStringLiteral("选择起点和终点后查询路线。"), steps_);
+    item->setFlags(Qt::NoItemFlags);
     return;
   }
   if (!st.route.found) {
-    summary_->setText(liftOnly_->isChecked() ? QStringLiteral("没有只乘电梯的跨层路线。")
-                                            : QStringLiteral("两点之间不连通。"));
-    stepTable_->setRowCount(0);
-    floorGuide_->setText(QString());
+    summary_->setText(liftOnly_->isChecked() ? QStringLiteral("没有可用的电梯路线")
+                                             : QStringLiteral("起终点之间没有路线"));
     return;
   }
 
-  summary_->setText(QStringLiteral("全程约 %1 米，途经 %2 个节点，换层 %3 次")
-                        .arg(st.route.totalDistance)
-                        .arg(st.route.stepCount)
-                        .arg(st.route.floorChanges));
-
-  stepTable_->setRowCount(st.route.stepCount);
+  summary_->setText(QStringLiteral("%1 米  ·  %2").arg(st.route.totalDistance)
+      .arg(st.route.floorChanges ? QStringLiteral("换层 %1 次").arg(st.route.floorChanges) : QStringLiteral("同层通行")));
   for (int i = 0; i < st.route.stepCount; ++i) {
-    const Room& r = h.rooms[st.route.steps[i]];
-    const bool isEnd = (i == 0 || i == st.route.stepCount - 1);
-    const int acc = st.route.cumulative[i];
-
-    const QStringList cells = {
-        isEnd ? (i == 0 ? QStringLiteral("起") : QStringLiteral("终")) : QStringLiteral("·"),
-        QString::fromUtf8(r.code),
-        QString::fromUtf8(r.name),
-        floorText(r.floor),
-        QStringLiteral("%1 米").arg(acc),
-    };
-    for (int c = 0; c < cells.size(); ++c) {
-      auto* item = new QTableWidgetItem(cells[c]);
-      if (c == 0 || c == 1 || c == 3 || c == 4) item->setTextAlignment(Qt::AlignCenter);
-      if (isEnd) item->setForeground(QColor(0xF0, 0xD0, 0x60));
-      stepTable_->setItem(i, c, item);
+    const Room& room = h.rooms[st.route.steps[i]];
+    const auto code = QString::fromUtf8(room.code);
+    const auto name = QString::fromUtf8(room.name);
+    QString action;
+    const bool end = i + 1 == st.route.stepCount;
+    if (i + 1 < st.route.stepCount) {
+      const auto& next = h.rooms[st.route.steps[i + 1]];
+      action = QStringLiteral("沿走廊前往 %1").arg(QString::fromUtf8(next.code));
+      if (room.floor != next.floor) {
+        const auto byLift = name.contains(QStringLiteral("电梯"));
+        action = QStringLiteral("%1 · 前往 %2")
+                     .arg(byLift ? QStringLiteral("乘电梯") : QStringLiteral("走楼梯"), floorText(next.floor));
+      }
+    } else {
+      action = QStringLiteral("已到达 %1").arg(name);
     }
+    directions_ << action;
+    const auto prefix = i == 0 ? QStringLiteral("起点") : i + 1 == st.route.stepCount ? QStringLiteral("终点")
+                                     : QString::number(i + 1).rightJustified(2, QLatin1Char('0'));
+    const QString step = end ? QStringLiteral("抵达目的地") : action;
+    auto* line = new QListWidgetItem(QStringLiteral("%1   %2\n%3\n%4 · %5 米")
+        .arg(prefix, code, name, step).arg(st.route.cumulative[i]), steps_);
+    line->setToolTip(QStringLiteral("%1 · %2").arg(name, floorText(room.floor)));
   }
-  stepTable_->resizeRowsToContents();
-  stepTable_->resizeColumnsToContents();
-  stepTable_->horizontalHeader()->setStretchLastSection(true);
-
-  // 换层指引
-  if (st.route.floorChanges == 0) {
-    floorGuide_->setText(QStringLiteral("换层指引：全程在同一层，无需上下楼。"));
-    return;
-  }
-  QStringList lines;
-  for (int i = 1; i < st.route.stepCount; ++i) {
-    const Room& prev = h.rooms[st.route.steps[i - 1]];
-    const Room& cur = h.rooms[st.route.steps[i]];
-    if (prev.floor == cur.floor) continue;
-    const bool byLift = QString::fromUtf8(prev.name).contains(QStringLiteral("电梯")) ||
-                        QString::fromUtf8(cur.name).contains(QStringLiteral("电梯"));
-    lines << QStringLiteral("在「%1」%2，到 %3 层的「%4」")
-                 .arg(QString::fromUtf8(prev.name),
-                      byLift ? QStringLiteral("乘电梯") : QStringLiteral("走楼梯"),
-                      QString::number(cur.floor + 1), QString::fromUtf8(cur.name));
-  }
-  floorGuide_->setText(QStringLiteral("<b>换层指引：</b><br>") + lines.join(QStringLiteral("<br>")));
 }
 
 void RoutePage::syncPlanToState() {
@@ -441,12 +437,12 @@ void RoutePage::onRoomClicked(int roomIndex, bool shift) {
   syncing_ = false;
 
   fillRouteTable();
-  plan_->rebuild();
+  syncPlanToState();
 }
 
 void RoutePage::onShowCodeToggled(bool on) {
   state().floorShowCode = on;
-  plan_->setShowCode(on);
+  syncPlanToState();
 }
 
 }  // namespace qt

@@ -9,12 +9,11 @@ class QCheckBox;
 class QComboBox;
 class QLabel;
 class QPushButton;
-class QTableWidget;
+class QListWidget;
 
 namespace qt {
 
 class FloorPlanView;
-class FloorLegend;
 
 // 功能 6：选起点终点 → 查询最短路线 → 在楼层平面图上把路线描出来。
 // 平面图上点房间可以直接设起点（Shift+点击设终点），与两个下拉框双向联动。
@@ -42,13 +41,14 @@ class RoutePage : public PageBase {
 
   QComboBox* fromCombo_ = nullptr;
   QComboBox* toCombo_ = nullptr;
-  QTableWidget* stepTable_ = nullptr;
+  QListWidget* steps_ = nullptr;
+  QPushButton* play_ = nullptr;
+  QLabel* playbackHint_ = nullptr;
+  QStringList directions_;
   QLabel* summary_ = nullptr;
-  QLabel* floorGuide_ = nullptr;
   QCheckBox* liftOnly_ = nullptr;
   QCheckBox* showCodeCheck_ = nullptr;
   FloorPlanView* plan_ = nullptr;
-  FloorLegend* legend_ = nullptr;
   bool syncing_ = false;  // 防止下拉框与平面图互相触发
 };
 

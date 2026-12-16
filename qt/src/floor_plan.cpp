@@ -1,195 +1,273 @@
-﻿/* =============================================================================
- *  floor_plan.cpp  —  楼层平面图的绘制
- * ========================================================================== */
 #include "floor_plan.h"
 
-#include <QFontMetricsF>
+#include <QGraphicsEllipseItem>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QGraphicsSimpleTextItem>
+#include <QHideEvent>
+#include <QLineF>
 #include <QMouseEvent>
-#include <QResizeEvent>
-#include <QPainter>
-#include <QScrollBar>
+#include <QPainterPath>
+#include <QSignalBlocker>
+#include <QVariantAnimation>
+#include <QWheelEvent>
 
 #include "qt_common.h"
+#include "qt_state.h"
 
 namespace qt {
-
 namespace {
+constexpr int kRoomIndex = 0;
+constexpr int kRouteSegment = 1;
+constexpr qreal kLeft = 124;
+constexpr qreal kRoomWidth = 82;
+constexpr qreal kRoomHeight = 58;
+constexpr qreal kPitch = 88;
+constexpr qreal kFloorHeight = 132;
+constexpr qreal kWalkway = 87;
+constexpr qreal kTop = 22;
+const QColor kWalk("#166e62");
+const QColor kTransfer("#7658a0");
 
-// 图元上挂房间下标用的 key（QGraphicsItem::setData / data）
-constexpr int kRoomIndexKey = 0;
-
-constexpr qreal kBoxW = 104.0;
-constexpr qreal kBoxH = 50.0;
-constexpr qreal kGap = 8.0;
-constexpr qreal kLeftPad = 104.0;  // 左侧给「门诊楼1层」留的位置
-constexpr qreal kRowGap = 22.0;
-
-// 把文字塞进给定宽度：太宽就按比例缩小字号，保证不越出方框。
-// 文字溢出方块是这类绘图最常见的毛病（方块画对了、字跑出框外），所以先量再缩。
-void addFittedText(QGraphicsScene* scene, QGraphicsItem* parent, const QString& text, qreal x,
-                   qreal y, qreal maxW, qreal size, qreal minSize, const QColor& color) {
+void label(QGraphicsScene* scene, QGraphicsItem* parent, const QString& text,
+           const QRectF& rect, int size, const QColor& color, bool bold = false) {
   auto* item = new QGraphicsSimpleTextItem(text, parent);
-  QFont f = item->font();
-  f.setPointSizeF(size);
-  qreal w = QFontMetricsF(f).horizontalAdvance(text);
-  if (w > maxW && w > 0.0) {
-    qreal size2 = size * (maxW / w);
-    if (size2 < minSize) size2 = minSize;
-    f.setPointSizeF(size2);
-    item->setFont(f);
-    w = QFontMetricsF(f).horizontalAdvance(text);
-  }
+  QFont font(QStringLiteral("Microsoft YaHei UI"));
+  font.setPixelSize(size);
+  font.setBold(bold);
+  item->setFont(font);
   item->setBrush(color);
-  item->setPos(x + (maxW - w) / 2.0, y);
-  scene->addItem(item);  // 忘了这一句图元不会进场景，表现是「方块有、文字没有」
+  item->setText(QFontMetrics(font).elidedText(text, Qt::ElideRight, qFloor(rect.width())));
+  item->setPos(rect.left() + (rect.width() - item->boundingRect().width()) / 2,
+               rect.top() + (rect.height() - item->boundingRect().height()) / 2);
+  if (!parent) scene->addItem(item);
 }
 
+qreal length(const QVector<QPointF>& vertices) {
+  qreal result = 0;
+  for (qsizetype i = 1; i < vertices.size(); ++i)
+    result += QLineF(vertices[i - 1], vertices[i]).length();
+  return result;
+}
+
+QPointF positionOn(const QVector<QPointF>& vertices, qreal ratio) {
+  qreal remaining = length(vertices) * ratio;
+  for (qsizetype i = 1; i < vertices.size(); ++i) {
+    QLineF part(vertices[i - 1], vertices[i]);
+    const auto span = part.length();
+    if (span > 0 && remaining <= span) return part.pointAt(remaining / span);
+    remaining -= span;
+  }
+  return vertices.last();
+}
+
+QPen routePen(const QColor& color, qreal width, Qt::PenStyle style = Qt::SolidLine) {
+  return QPen(color, width, style, Qt::RoundCap, Qt::RoundJoin);
+}
 }  // namespace
 
-// =============================================================================
-//  FloorPlanView
-// =============================================================================
 FloorPlanView::FloorPlanView(QWidget* parent) : QGraphicsView(parent) {
-  scene_ = new QGraphicsScene(this);
-  setScene(scene_);
-  setRenderHint(QPainter::Antialiasing, true);
-  setDragMode(QGraphicsView::ScrollHandDrag);       // 拖动地图
-  setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
-  setBackgroundBrush(QColor(0x1E, 0x21, 0x24));
+  setObjectName(QStringLiteral("floorPlan"));
+  setScene(new QGraphicsScene(this));
+  setRenderHint(QPainter::Antialiasing);
+  setBackgroundBrush(QColor("#eef1ec"));
   setFrameShape(QFrame::NoFrame);
-  // 不显示滚动条会让用户不知道右边还有房间；保留但常驻
-  setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-  setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+  setDragMode(QGraphicsView::ScrollHandDrag);
+  setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
+  playback_ = new QVariantAnimation(this);
+  connect(playback_, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+    const auto previousStep = marker_ ? marker_->data(kRouteSegment).toInt() : 0;
+    placeMarker(v.toReal());
+    if (previousStep != currentStep()) publishPlayback();
+  });
+  connect(playback_, &QVariantAnimation::finished, this, &FloorPlanView::publishPlayback);
 }
 
-void FloorPlanView::setShowCode(bool on) {
-  if (showCode_ == on) return;
-  showCode_ = on;
-  rebuild();
-}
+void FloorPlanView::setShowCode(bool on) { showCode_ = on; }
 
 void FloorPlanView::rebuild() {
-  rebuilding_ = true;
-  scene_->clear();
-  Hospital& h = db();
-  QtState& st = state();
+  const auto& h = db();
+  const auto& st = state();
+  QVector<int> rooms;
+  if (st.routeValid && st.route.found)
+    for (int i = 0; i < st.route.stepCount; ++i) rooms.append(st.route.steps[i]);
+  const bool same = rooms == routeRooms_;
+  if (!same) zoom_ = 1;
+  const int time = same ? playback_->currentTime() : 0;
+  const bool playing = same && isPlaying();
+  QSignalBlocker block(playback_);
+  playback_->stop();
+  routeRooms_ = rooms;
+  segments_.clear();
+  marker_ = nullptr;
+  scene()->clear();
 
-  // 本次路线上的房间（用于高亮）
-  QSet<int> onRoute;
-  if (st.routeValid && st.route.found) {
-    for (int i = 0; i < st.route.stepCount; ++i) onRoute.insert(st.route.steps[i]);
-  }
-
+  int width = 0, floors = 0;
   for (int floor = 0; floor < kMaxFloor; ++floor) {
-    // 取这一层的房间，按路网节点号排序 —— 节点号就是房间在走廊上的位置
-    QVector<int> idx;
+    int count = 0;
+    for (int i = 0; i < h.rooms.size(); ++i) if (h.rooms[i].floor == floor) ++count;
+    if (count) { width = qMax(width, count); floors = floor + 1; }
+  }
+  if (!floors) { publishPlayback(); return; }
+  const qreal last = kLeft + (width - 1) * kPitch + kRoomWidth;
+  for (int floor = 0; floor < floors; ++floor) {
+    QVector<int> indices;
     for (int i = 0; i < h.rooms.size(); ++i) {
       if (h.rooms[i].floor != floor) continue;
-      int pos = static_cast<int>(idx.size());
-      while (pos > 0 && h.rooms[idx[pos - 1]].node > h.rooms[i].node) --pos;
-      idx.insert(pos, i);
+      int pos = static_cast<int>(indices.size());
+      while (pos > 0 && h.rooms[indices[pos - 1]].node > h.rooms[i].node) --pos;
+      indices.insert(pos, i);
     }
-    if (idx.isEmpty()) continue;
+    if (indices.isEmpty()) continue;
+    const qreal y = kTop + floor * kFloorHeight;
+    scene()->addRect(22, y - 9, last - 9, 112, QPen(QColor("#d8e1d8")), Qt::white);
+    label(scene(), nullptr, floorText(floor), QRectF(29, y + 12, 86, 29), 16, QColor("#3f574c"), true);
+    scene()->addLine(kLeft, y + kWalkway, last, y + kWalkway, routePen(QColor("#e0e7df"), 13));
 
-    const qreal y = floor * (kBoxH + kRowGap + 40.0);
-
-    // 楼层名
-    auto* floorLabel = new QGraphicsSimpleTextItem(floorText(floor));
-    QFont ff = floorLabel->font();
-    ff.setPointSizeF(9.5);
-    floorLabel->setFont(ff);
-    floorLabel->setBrush(QColor(0xC8, 0xCE, 0xD6));
-    floorLabel->setPos(4.0, y + kBoxH / 2.0 - 12.0);
-    scene_->addItem(floorLabel);
-
-    // 走廊：一条横线，连接本层全部房间
-    const qreal corridorY = y + kBoxH + 12.0;
-    scene_->addLine(6.0 + kLeftPad, corridorY,
-                    kLeftPad + (idx.size() - 1) * (kBoxW + kGap) + kBoxW, corridorY,
-                    QPen(QColor(0x5A, 0x5F, 0x66), 2.0));
-
-    for (int k = 0; k < idx.size(); ++k) {
-      const int room = idx[k];
-      const Room& r = h.rooms[room];
-      const qreal x = 6.0 + kLeftPad + k * (kBoxW + kGap);
-
-      const bool isFrom = (st.routeFrom == room);
-      const bool isTo = (st.routeTo == room);
-      const bool highlighted = isFrom || isTo || onRoute.contains(room);
-
-      // 底色：科室色；路线上的房间改成亮橙
-      QColor fill = (r.dept >= 0) ? deptColor(r.dept) : QColor(0x4A, 0x4E, 0x54);
-      if (r.dept < 0 && QString::fromUtf8(r.name).contains(QStringLiteral("电梯")))
-        fill = QColor(0x70, 0x74, 0x7A);
-      if (highlighted) fill = QColor(0xE0, 0xA8, 0x30);
-
-      auto* box = new QGraphicsRectItem(x, y, kBoxW, kBoxH);
-      box->setBrush(fill);
-      box->setPen(QPen(highlighted ? QColor(0xFF, 0xE0, 0x80) : QColor(0x22, 0x24, 0x28),
-                       highlighted ? 2.0 : 1.0));
-      box->setData(kRoomIndexKey, room);
+    for (int col = 0; col < indices.size(); ++col) {
+      const int index = indices[col];
+      const auto& r = h.rooms[index];
+      const auto name = QString::fromUtf8(r.name);
+      const auto code = QString::fromUtf8(r.code);
+      const auto dept = r.dept >= 0 ? deptName(h, r.dept)
+          : name.contains(QStringLiteral("电梯")) ? QStringLiteral("电梯口")
+          : name.contains(QStringLiteral("楼梯")) ? QStringLiteral("楼梯口") : QStringLiteral("备用诊室");
+      const qreal x = kLeft + col * kPitch;
+      const bool from = st.routeFrom == index, to = st.routeTo == index;
+      const bool visited = rooms.contains(index);
+      const QColor edge = r.dept >= 0 ? deptColor(r.dept).darker(116) : QColor("#7a857b");
+      const QColor emphasized = from ? kWalk : to ? QColor("#9b432e") : kWalk;
+      auto* box = scene()->addRect(x, y, kRoomWidth, kRoomHeight,
+          QPen(from || to || visited ? emphasized : QColor("#d7e1d8"), from || to ? 2 : 1),
+          from || to || visited ? QColor("#e8f1e9") : QColor("#f8faf7"));
+      box->setData(kRoomIndex, index);
       box->setCursor(Qt::PointingHandCursor);
-      box->setToolTip(QStringLiteral("%1  %2\n楼层：%3   路网节点号：%4\n所属科室：%5\n"
-                                     "直接点击 = 设为起点    Shift+点击 = 设为终点")
-                          .arg(QString::fromUtf8(r.code), QString::fromUtf8(r.name),
-                               floorText(r.floor))
-                          .arg(r.node)
-                          .arg(r.dept >= 0 ? deptName(h, r.dept) : QStringLiteral("公共设施")));
-      scene_->addItem(box);
-
-      // 第一行：房间号（或科室名）
-      const QString line1 = showCode_
-                                ? QString::fromUtf8(r.code)
-                                : (r.dept >= 0 ? deptName(h, r.dept) : QStringLiteral("公共设施"));
-      addFittedText(scene_, nullptr, line1, x, y + 4.0, kBoxW, 8.5, 6.0,
-                    QColor(0xF2, 0xF4, 0xF6));
-
-      // 第二行：电梯口/楼梯口，或科室名
-      QString sub;
-      if (r.dept < 0)
-        sub = QString::fromUtf8(r.name).contains(QStringLiteral("电梯")) ? QStringLiteral("电梯口")
-                                                                         : QStringLiteral("楼梯口");
-      else
-        sub = deptName(h, r.dept);
-      addFittedText(scene_, nullptr, sub, x, y + kBoxH - 16.0, kBoxW, 7.5, 5.5,
-                    QColor(0xE6, 0xE9, 0xEC, 0xD0));
-
-      // 起点 / 终点标记（右上角小色块）
-      if (isFrom || isTo) {
-        auto* tag = new QGraphicsRectItem(x + kBoxW - 20.0, y - 2.0, 20.0, 16.0);
-        tag->setBrush(isFrom ? QColor(0x4E, 0xA8, 0x5B) : QColor(0xC0, 0x50, 0x50));
-        tag->setPen(Qt::NoPen);
-        scene_->addItem(tag);
-        auto* t = new QGraphicsSimpleTextItem(isFrom ? QStringLiteral("起") : QStringLiteral("终"));
-        QFont tf = t->font();
-        tf.setPointSizeF(8.0);
-        t->setFont(tf);
-        t->setBrush(Qt::white);
-        t->setPos(x + kBoxW - 16.0, y - 2.0);
-        scene_->addItem(t);
+      box->setToolTip(code + QStringLiteral("  ") + name);
+      auto* band = new QGraphicsRectItem(x + 1, y + 1, kRoomWidth - 2, 4, box);
+      band->setPen(Qt::NoPen);
+      band->setBrush(edge);
+      label(scene(), box, showCode_ ? code : dept, QRectF(x + 3, y + 6, kRoomWidth - 6, 25), 18, QColor("#243f34"), true);
+      label(scene(), box, showCode_ ? dept : code, QRectF(x + 3, y + 30, kRoomWidth - 6, 22), 13, QColor("#49645a"));
+      doors_[index] = QPointF(x + kRoomWidth / 2, y + kRoomHeight + 2);
+      const QPointF lane(doors_[index].x(), y + kWalkway);
+      scene()->addLine(QLineF(doors_[index], lane), routePen(QColor("#d9e3da"), 3));
+      if (from || to) {
+        auto* tag = scene()->addEllipse(x - 6, y - 6, 24, 24, QPen(Qt::white, 1.5), emphasized);
+        tag->setData(kRoomIndex, index);
+        tag->setZValue(4);
+        label(scene(), tag, from ? QStringLiteral("起") : QStringLiteral("终"),
+              QRectF(x - 6, y - 6, 24, 24), 13, Qt::white, true);
       }
-
-      // 房间接进走廊的竖线
-      scene_->addLine(x + kBoxW / 2.0, y + kBoxH, x + kBoxW / 2.0, corridorY,
-                      QPen(QColor(0x5A, 0x5F, 0x66), 1.0));
     }
   }
 
-  // 场景大小：让四层楼都放得下
-  scene_->setSceneRect(scene_->itemsBoundingRect().adjusted(-8, -8, 8, 12));
-  rebuilding_ = false;
+  for (qsizetype i = 1; i < rooms.size(); ++i) {
+    const int a = rooms[i - 1], b = rooms[i];
+    const auto& from = h.rooms[a];
+    const auto& to = h.rooms[b];
+    const QPointF start = doors_[a], end = doors_[b];
+    const QPointF startLane(start.x(), start.y() + kWalkway - kRoomHeight - 2);
+    const QPointF endLane(end.x(), end.y() + kWalkway - kRoomHeight - 2);
+    Segment segment;
+    segment.transfer = from.floor != to.floor;
+    segment.vertices << start << startLane;
+    if (segment.transfer) {
+      // 换层线沿平面图外侧走，避免穿过其他楼层的房间。
+      const bool lift = QString::fromUtf8(from.name).contains(QStringLiteral("电梯"));
+      const qreal rail = lift ? 11 : last + 30;
+      segment.vertices << QPointF(rail, startLane.y()) << QPointF(rail, endLane.y());
+    }
+    segment.vertices << endLane << end;
+    segments_.append(segment);
+    QPainterPath path(start);
+    QLineF direction;
+    for (qsizetype j = 1; j < segment.vertices.size(); ++j) {
+      path.lineTo(segment.vertices[j]);
+      const QLineF edge(segment.vertices[j - 1], segment.vertices[j]);
+      if (edge.length() > direction.length()) direction = edge;
+    }
+    const auto pen = routePen(segment.transfer ? kTransfer : kWalk, 5,
+                              segment.transfer ? Qt::DashLine : Qt::SolidLine);
+    scene()->addPath(path, routePen(Qt::white, 9))->setZValue(1);
+    auto* line = scene()->addPath(path, pen);
+    line->setData(kRouteSegment, static_cast<int>(i));
+    line->setZValue(2);
+    if (direction.length() >= 26) {
+      const QPointF mid = direction.center();
+      const QPointF delta = (direction.p2() - direction.p1()) / direction.length();
+      const QPointF side(-delta.y(), delta.x());
+      scene()->addPolygon(QPolygonF{mid + 7 * delta, mid - 4 * delta + 5 * side, mid - 4 * delta - 5 * side},
+                          QPen(Qt::white, 1), pen.color())->setZValue(3);
+    }
+  }
+  scene()->setSceneRect(0, 0, last + 46, kTop + (floors - 1) * kFloorHeight + 116);
+  if (hasPlayback()) {
+    marker_ = scene()->addEllipse(-9, -9, 18, 18, QPen(Qt::white, 2.6), QColor("#142f28"));
+    marker_->setZValue(6);
+    playback_->setStartValue(0.0);
+    playback_->setEndValue(static_cast<qreal>(segments_.size()));
+    playback_->setDuration(static_cast<int>(segments_.size()) * 800);
+    if (playing) playback_->start();
+    else if (same && time > 0) { playback_->start(); playback_->pause(); }
+    playback_->setCurrentTime(time);
+    placeMarker(playback_->currentValue().toReal());
+  }
   fitScene();
+  publishPlayback();
 }
 
-// 把整张图缩放到当前视口。视口尺寸为 0 时什么都不做 —— 等 resizeEvent 再来。
+bool FloorPlanView::isPlaying() const { return playback_->state() == QAbstractAnimation::Running; }
+
+bool FloorPlanView::isPaused() const {
+  return playback_->state() == QAbstractAnimation::Paused && playback_->currentTime() > 0;
+}
+
+int FloorPlanView::currentStep() const {
+  if (!hasPlayback()) return -1;
+  return qBound(0, static_cast<int>(playback_->currentValue().toReal() + 0.0001),
+                static_cast<int>(segments_.size()));
+}
+
+void FloorPlanView::placeMarker(qreal position) {
+  if (!marker_ || !hasPlayback()) return;
+  const int index = qMin(static_cast<int>(position), static_cast<int>(segments_.size()) - 1);
+  marker_->setPos(positionOn(segments_[index].vertices, position - index));
+  marker_->setBrush(segments_[index].transfer && position > index && position < index + 1
+                        ? kTransfer : QColor("#142f28"));
+  marker_->setData(kRouteSegment, currentStep());
+}
+
+void FloorPlanView::publishPlayback() {
+  const auto step = currentStep();
+  Q_EMIT playbackChanged(step, isPlaying(), hasPlayback() && step == segments_.size());
+}
+
+void FloorPlanView::togglePlayback() {
+  if (!hasPlayback()) return;
+  if (isPlaying()) playback_->pause();
+  else if (playback_->state() == QAbstractAnimation::Paused && playback_->currentTime() < playback_->duration()) playback_->resume();
+  else playback_->start();
+  publishPlayback();
+}
+
+void FloorPlanView::seekStep(int step) {
+  if (!hasPlayback() || step < 0 || step > segments_.size()) return;
+  if (playback_->state() == QAbstractAnimation::Stopped) playback_->start();
+  playback_->pause();
+  playback_->setCurrentTime(800 * step);
+  publishPlayback();
+}
+
+void FloorPlanView::hideEvent(QHideEvent* event) {
+  if (isPlaying()) togglePlayback();
+  QGraphicsView::hideEvent(event);
+}
+
 void FloorPlanView::fitScene() {
-  if (!scene_) return;
-  const QRectF r = scene_->sceneRect();
-  if (r.isEmpty() || viewport()->width() <= 0 || viewport()->height() <= 0) return;
-  fitInView(r, Qt::KeepAspectRatio);
+  if (scene()->sceneRect().isEmpty() || viewport()->width() < 10 || viewport()->height() < 10) return;
+  resetTransform();
+  fitInView(scene()->sceneRect(), Qt::KeepAspectRatio);
+  scale(zoom_, zoom_);
 }
 
 void FloorPlanView::resizeEvent(QResizeEvent* event) {
@@ -197,68 +275,24 @@ void FloorPlanView::resizeEvent(QResizeEvent* event) {
   fitScene();
 }
 
+void FloorPlanView::wheelEvent(QWheelEvent* event) {
+  if (!(event->modifiers() & Qt::ControlModifier)) { QGraphicsView::wheelEvent(event); return; }
+  const qreal next = qBound(1.0, zoom_ * (event->angleDelta().y() > 0 ? 1.18 : 1.0 / 1.18), 3.0);
+  scale(next / zoom_, next / zoom_);
+  zoom_ = next;
+  event->accept();
+}
+
 void FloorPlanView::mousePressEvent(QMouseEvent* event) {
-  if (rebuilding_) return;
   if (event->button() == Qt::LeftButton) {
-    const QPointF scenePos = mapToScene(event->pos());
-    QGraphicsItem* item = scene_->itemAt(scenePos, transform());
-    // 点在文字上时拿到的可能是文字图元，往上找到挂了下标的方块
-    while (item && !item->data(kRoomIndexKey).isValid()) item = item->parentItem();
-    if (item) {
-      const int room = item->data(kRoomIndexKey).toInt();
-      Q_EMIT roomClicked(room, event->modifiers() & Qt::ShiftModifier);
-      return;  // 命中房间就不要继续走「拖动地图」
+    for (auto* item : items(event->pos())) {
+      while (item && !item->data(kRoomIndex).isValid()) item = item->parentItem();
+      if (!item) continue;
+      Q_EMIT roomClicked(item->data(kRoomIndex).toInt(), event->modifiers() & Qt::ShiftModifier);
+      return;
     }
   }
   QGraphicsView::mousePressEvent(event);
-}
-
-// =============================================================================
-//  FloorLegend：科室配色图例
-// =============================================================================
-FloorLegend::FloorLegend(QWidget* parent) : QWidget(parent) {
-  setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
-}
-
-int FloorLegend::heightForWidth(int w) const {
-  // 12 个科室 + 3 个公共图例，每个约 92 像素宽，按行数算高度
-  Hospital& h = db();
-  int perRow = qMax(1, w / 96);
-  int items = h.depts.size() + 3;
-  int rows = (items + perRow - 1) / perRow;
-  return rows * 24 + 4;
-}
-
-void FloorLegend::paintEvent(QPaintEvent*) {
-  QPainter p(this);
-  p.setRenderHint(QPainter::Antialiasing, true);
-  Hospital& h = db();
-
-  QFont small = font();
-  small.setPointSizeF(font().pointSizeF() * 0.9);
-  p.setFont(small);
-
-  int x = 2, y = 4;
-  const int rowH = 24;
-  auto drawSwatch = [&](const QColor& c, const QString& text) {
-    const int textW = QFontMetrics(small).horizontalAdvance(text);
-    const int itemW = 14 + 6 + textW + 14;
-    if (x + itemW > width() && x > 2) {
-      x = 2;
-      y += rowH;
-    }
-    p.setBrush(c);
-    p.setPen(Qt::NoPen);
-    p.drawRoundedRect(QRect(x, y + 4, 14, 14), 3, 3);
-    p.setPen(QColor(0xD0, 0xD4, 0xDA));
-    p.drawText(QRect(x + 20, y, textW + 4, rowH), Qt::AlignLeft | Qt::AlignVCenter, text);
-    x += itemW;
-  };
-
-  for (int d = 0; d < h.depts.size(); ++d) drawSwatch(deptColor(d), deptName(h, d));
-  drawSwatch(QColor(0x70, 0x74, 0x7A), QStringLiteral("电梯口"));
-  drawSwatch(QColor(0x4A, 0x4E, 0x54), QStringLiteral("楼梯口"));
-  drawSwatch(QColor(0xE0, 0xA8, 0x30), QStringLiteral("起点/终点/路线"));
 }
 
 }  // namespace qt

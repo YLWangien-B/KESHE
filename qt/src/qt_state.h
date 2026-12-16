@@ -64,7 +64,7 @@ struct QtState {
 
   // 功能 6：路线
   int routeFrom = 0;
-  int routeTo = 0;
+  int routeTo = -1;
   bool routeValid = false;
   RouteResult route;
   bool floorShowCode = true;  // 平面图上房间方块里显示房间号（否则显示科室名）
