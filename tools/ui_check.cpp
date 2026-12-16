@@ -69,6 +69,21 @@ static int patientFlow(MainWindow& w) {
   CHECK(w.currentPage() == PAGE_HOME);
   w.switchPage(PAGE_REGISTRY);
   CHECK(w.currentPage() == PAGE_HOME);
+  CHECK(click(w, "找医生") && w.currentPage() == PAGE_DOCTOR);
+  auto* search = w.findChild<QLineEdit*>("doctorSearch");
+  CHECK(search && search->isVisible());
+  search->setText("RA101");
+  QTableWidget* doctors = nullptr;
+  for (auto* t : w.findChildren<QTableWidget*>())
+    if (t->isVisible() && t->columnCount() == 8) doctors = t;
+  CHECK(doctors && doctors->rowCount() == 1 && doctors->item(0, 0)->text() == "D1");
+  doctors->selectRow(0);
+  CHECK(click(w, "从一楼电梯口导航") && w.currentPage() == PAGE_ROUTE && state().routeTo == h.findRoom("RA101"));
+  w.switchPage(PAGE_DOCTOR);
+  CHECK(click(w, "查看所选医生的排班") && state().doctor == 0 && w.currentPage() == PAGE_BOOK);
+  w.switchPage(PAGE_DOCTOR);
+  CHECK(click(w, "重置") && doctors->rowCount() == h.doctors.size());
+  w.switchPage(PAGE_HOME);
   CHECK(click(w, "按症状导诊"));
   QLineEdit* keywords = nullptr;
   for (auto* edit : w.findChildren<QLineEdit*>())

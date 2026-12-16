@@ -1,200 +1,187 @@
-﻿/* =============================================================================
- *  page_doctor.cpp  —  医生查询页
- * ========================================================================== */
+// 医生查询同时应用科室、职称、关键词和可预约条件。保留选中的医生编号。
 #include "page_doctor.h"
-
+#include <QCheckBox>
 #include <QComboBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
-#include "qt_common.h"
 #include "qt_app.h"
+#include "qt_common.h"
 #include "qt_role.h"
 #include "service_extra.h"
 
 namespace qt {
+namespace {
+int firstSlot(const Hospital& h, int doc) {
+  if (h.bookings.full()) return -1;
+  for (int d = 0; d < kMaxDay; ++d)
+    for (int s = 0; s < 2; ++s)
+      if (h.remaining(doc, d, s) > 0 &&
+          (!isPatient() || !BookingOps::sameSlotConflict(h, state().patient, d, s)))
+        return d * 2 + s;
+  return -1;
+}
+}
 
 DoctorPage::DoctorPage(QWidget* parent) : PageBase(parent) {
   auto* layout = new QVBoxLayout(this);
-
   layout->addWidget(makePageTitle(QStringLiteral("医生查询")));
-  layout->addWidget(makeHint(isPatient() ? QStringLiteral("通过科室、职称或擅长领域查询。双击医生可直接查看本周可约时段。")
-                                        : QStringLiteral("通过科室、职称或擅长领域查询医生及其出诊地点。")));
-
-  // ---- 查询条件行 ----
-  auto* row = new QHBoxLayout();
-  row->addWidget(new QLabel(QStringLiteral("查询方式："), this));
-  modeCombo_ = new QComboBox(this);
-  modeCombo_->addItem(QStringLiteral("按科室"));
-  modeCombo_->addItem(QStringLiteral("按职称"));
-  modeCombo_->addItem(QStringLiteral("按擅长领域"));
-  row->addWidget(modeCombo_);
-
+  layout->addWidget(makeHint(isPatient() ? QStringLiteral("可同时筛选科室和职称。最早可约时间已排除与你的预约冲突的时段。")
+                                        : QStringLiteral("可同时筛选科室和职称，双击医生进入排班管理。")));
+  auto* filters = new QHBoxLayout;
   deptCombo_ = new QComboBox(this);
-  deptCombo_->setMinimumWidth(160);
-  row->addWidget(deptCombo_);
-
   titleCombo_ = new QComboBox(this);
-  titleCombo_->setMinimumWidth(140);
-  row->addWidget(titleCombo_);
-
   keywordEdit_ = new QLineEdit(this);
-  keywordEdit_->setPlaceholderText(QStringLiteral("输入关键字，如 高血压、咳嗽"));
-  keywordEdit_->setMinimumWidth(200);
-  row->addWidget(keywordEdit_);
-
-  auto* btn = new QPushButton(QStringLiteral("查询"), this);
-  btn->setDefault(true);
-  row->addWidget(btn);
-
-  row->addStretch(1);
-  countLabel_ = makeHint(QString());
-  row->addWidget(countLabel_);
-  layout->addLayout(row);
-
-  // ---- 结果表 ----
+  keywordEdit_->setObjectName(QStringLiteral("doctorSearch"));
+  keywordEdit_->setPlaceholderText(QStringLiteral("输入姓名、编号、擅长领域或诊室号"));
+  keywordEdit_->setClearButtonEnabled(true);
+  available_ = new QCheckBox(QStringLiteral("只看本周可约"), this);
+  auto* reset = new QPushButton(QStringLiteral("重置"), this);
+  filters->addWidget(deptCombo_);
+  filters->addWidget(titleCombo_);
+  filters->addWidget(keywordEdit_, 1);
+  filters->addWidget(available_);
+  filters->addWidget(reset);
+  layout->addLayout(filters);
   table_ = new QTableWidget(this);
   setupReadOnlyTable(table_, 0, 8,
-                     {QStringLiteral("编号"), QStringLiteral("姓名"), QStringLiteral("科室"),
-                      QStringLiteral("职称"), QStringLiteral("擅长领域"),
-                      QStringLiteral("出诊地点"), QStringLiteral("评分"), QStringLiteral("状态")});
-  table_->setColumnWidth(0, 70);
-  table_->setColumnWidth(1, 90);
-  table_->setColumnWidth(2, 110);
-  table_->setColumnWidth(3, 110);
-  table_->setColumnWidth(4, 220);
-  table_->setColumnWidth(5, 240);
-  table_->setColumnWidth(6, 70);
+      {QStringLiteral("编号"), QStringLiteral("姓名"), QStringLiteral("科室"), QStringLiteral("职称"),
+       QStringLiteral("擅长领域"), QStringLiteral("诊室"), QStringLiteral("评分"), QStringLiteral("最早可约")}, false);
+  table_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+  table_->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
+  table_->horizontalHeader()->setMinimumSectionSize(60);
   layout->addWidget(table_, 1);
-  if (isPatient()) {
-    auto* book = new QPushButton(QStringLiteral("查看所选医生的排班"), this);
-    book->setObjectName(QStringLiteral("primary"));
-    layout->addWidget(book, 0, Qt::AlignRight);
-    auto choose = [this]() {
-      auto* item = table_->item(table_->currentRow(), 0);
-      if (!item) return;
-      const int i = item->data(Qt::UserRole).toInt();
-      const auto& h = db();
-      if (i < 0 || i >= h.doctors.size()) return;
-      auto& st = state();
-      BookingOps::Choice first{};
-      BookingOps::choices(h, st.patient, h.doctors[i].dept, &first, 1, -1, i);
-      st.jumpToBooking = true;
-      st.jumpDoctor = i;
-      st.jumpDay = first.day;
-      st.jumpSlot = first.slot;
-      if (auto* w = qobject_cast<MainWindow*>(window())) w->switchPage(PAGE_BOOK);
-    };
-    connect(table_, &QTableWidget::itemSelectionChanged, this, [this, book]() {
-      book->setEnabled(!table_->selectedItems().isEmpty());
-    });
-    book->setEnabled(false);
-    connect(book, &QPushButton::clicked, this, choose);
-    connect(table_, &QTableWidget::cellDoubleClicked, this, choose);
-  }
 
-  connect(modeCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-          &DoctorPage::onModeChanged);
-  connect(btn, &QPushButton::clicked, this, &DoctorPage::runQuery);
-  connect(keywordEdit_, &QLineEdit::returnPressed, this, &DoctorPage::runQuery);
-  connect(deptCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-          &DoctorPage::runQuery);
-  connect(titleCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-          &DoctorPage::runQuery);
+  auto* actions = new QHBoxLayout;
+  countLabel_ = makeHint(QString());
+  auto* route = new QPushButton(QStringLiteral("从一楼电梯口导航"), this);
+  auto* schedule = new QPushButton(isPatient() ? QStringLiteral("查看所选医生的排班") : QStringLiteral("管理所选医生的排班"), this);
+  schedule->setObjectName(QStringLiteral("primary"));
+  actions->addWidget(countLabel_, 1);
+  actions->addWidget(route);
+  actions->addWidget(schedule);
+  layout->addLayout(actions);
+
+  auto select = [this, route, schedule]() {
+    const int doc = selectedDoctor();
+    schedule->setEnabled(doc >= 0);
+    route->setEnabled(doc >= 0 && db().doctors[doc].room >= 0 && db().findRoom("RA100") >= 0);
+  };
+  connect(table_, &QTableWidget::itemSelectionChanged, this, select);
+  select();
+  connect(route, &QPushButton::clicked, this, [this]() {
+    const int doc = selectedDoctor();
+    if (doc < 0) return;
+    auto& st = state();
+    st.routeFrom = db().findRoom("RA100");
+    st.routeTo = db().doctors[doc].room;
+    if (st.routeFrom < 0 || st.routeTo < 0) return;
+    st.jumpToRoom = true;
+    st.routeValid = false;
+    if (auto* w = qobject_cast<MainWindow*>(window())) w->switchPage(PAGE_ROUTE);
+  });
+  auto open = [this]() {
+    const int doc = selectedDoctor();
+    auto* w = qobject_cast<MainWindow*>(window());
+    if (doc < 0 || !w) return;
+    auto& st = state();
+    if (isAdmin()) {
+      st.scheduleDoctor = doc;
+      w->switchPage(PAGE_SCHEDULE);
+    } else {
+      const int key = qMax(0, firstSlot(db(), doc));
+      st.jumpToBooking = true;
+      st.jumpDoctor = doc;
+      st.jumpDay = key / 2;
+      st.jumpSlot = key % 2;
+      w->switchPage(PAGE_BOOK);
+    }
+  };
+  connect(schedule, &QPushButton::clicked, this, open);
+  connect(table_, &QTableWidget::cellDoubleClicked, this, open);
+  connect(reset, &QPushButton::clicked, this, [this]() {
+    QSignalBlocker a(deptCombo_), b(titleCombo_), c(keywordEdit_), d(available_);
+    deptCombo_->setCurrentIndex(0);
+    titleCombo_->setCurrentIndex(0);
+    keywordEdit_->clear();
+    available_->setChecked(false);
+    runQuery();
+  });
+  connect(keywordEdit_, &QLineEdit::textChanged, this, &DoctorPage::runQuery);
+  connect(deptCombo_, &QComboBox::currentIndexChanged, this, &DoctorPage::runQuery);
+  connect(titleCombo_, &QComboBox::currentIndexChanged, this, &DoctorPage::runQuery);
+  connect(available_, &QCheckBox::toggled, this, &DoctorPage::runQuery);
+}
+
+int DoctorPage::selectedDoctor() const {
+  const auto* item = table_->item(table_->currentRow(), 0);
+  if (!item || !item->isSelected()) return -1;
+  const int doc = item->data(Qt::UserRole).toInt();
+  return doc >= 0 && doc < db().doctors.size() ? doc : -1;
 }
 
 void DoctorPage::refreshPage() {
-  Hospital& h = db();
-
-  // 科室下拉框
-  const int keepDept = deptCombo_->currentIndex();
-  QSignalBlocker b1(deptCombo_);
+  const Hospital& h = db();
+  QSignalBlocker b1(deptCombo_), b2(titleCombo_);
+  const auto dept = deptCombo_->currentText(), title = titleCombo_->currentText();
   deptCombo_->clear();
-  for (int i = 0; i < h.depts.size(); ++i)
-    deptCombo_->addItem(QStringLiteral("%1  %2").arg(QString::fromUtf8(h.depts[i].code),
-                                                     deptName(h, i)));
-  if (keepDept >= 0 && keepDept < deptCombo_->count()) deptCombo_->setCurrentIndex(keepDept);
-  else if (deptCombo_->count() > 0) deptCombo_->setCurrentIndex(0);
-
-  // 职称下拉框（数据里实际出现的几种，避免列出没有医生的职称）
-  const int keepTitle = titleCombo_->currentIndex();
-  QSignalBlocker b2(titleCombo_);
+  deptCombo_->addItem(QStringLiteral("全部科室"));
+  for (int i = 0; i < h.depts.size(); ++i) deptCombo_->addItem(deptName(h, i));
   titleCombo_->clear();
+  titleCombo_->addItem(QStringLiteral("全部职称"));
   for (int i = 0; i < h.doctors.size(); ++i) {
     const QString t = QString::fromUtf8(h.doctors[i].title);
     if (titleCombo_->findText(t) < 0) titleCombo_->addItem(t);
   }
-  if (keepTitle >= 0 && keepTitle < titleCombo_->count())
-    titleCombo_->setCurrentIndex(keepTitle);
-  else if (titleCombo_->count() > 0)
-    titleCombo_->setCurrentIndex(0);
-
-  onModeChanged(modeCombo_->currentIndex());
-}
-
-void DoctorPage::onModeChanged(int index) {
-  deptCombo_->setVisible(index == 0);
-  titleCombo_->setVisible(index == 1);
-  keywordEdit_->setVisible(index == 2);
+  deptCombo_->setCurrentIndex(qMax(0, deptCombo_->findText(dept)));
+  titleCombo_->setCurrentIndex(qMax(0, titleCombo_->findText(title)));
   runQuery();
 }
 
 void DoctorPage::runQuery() {
-  Hospital& h = db();
-  const int mode = modeCombo_->currentIndex();
-  const int dept = deptCombo_->currentIndex();
-  const QString title = titleCombo_->currentText();
+  const Hospital& h = db();
+  const int dept = deptCombo_->currentIndex() - 1;
   const QString keyword = keywordEdit_->text().trimmed();
-
-  QVector<int> hits;
-  for (int i = 0; i < h.doctors.size(); ++i) {
-    const Doctor& d = h.doctors[i];
-    if (mode == 0 && d.dept != dept) continue;
-    if (mode == 1 && QString::fromUtf8(d.title) != title) continue;
-    if (mode == 2 && !keyword.isEmpty() &&
-        !QString::fromUtf8(d.skill).contains(keyword, Qt::CaseInsensitive))
-      continue;
-    hits.append(i);
-  }
-
+  const int keep = selectedDoctor();
+  const int scroll = table_->verticalScrollBar()->value();
   table_->clearSelection();
-  table_->setRowCount(hits.size());
-  for (int r = 0; r < hits.size(); ++r) {
-    const int i = hits[r];
-    const Doctor& d = h.doctors[i];
-    const QStringList cells = {
-        QString::fromUtf8(d.code),
-        QString::fromUtf8(d.name),
-        deptName(h, d.dept),
-        QString::fromUtf8(d.title),
-        QString::fromUtf8(d.skill),
-        roomLabel(h, d.room),
-        d.rankCount > 0
-            ? QStringLiteral("%1 分（%2 人）")
-                  .arg(QString::number(static_cast<double>(d.rankSum) / d.rankCount, 'f', 1))
-                  .arg(d.rankCount)
-            : QStringLiteral("暂无评价"),
-        d.rankCount > 0 ? QStringLiteral("已评价") : QStringLiteral("—"),
-    };
-    for (int c = 0; c < cells.size(); ++c) {
-      auto* item = new QTableWidgetItem(cells[c]);
+  table_->setRowCount(0);
+  int restore = -1;
+  for (int i = 0; i < h.doctors.size(); ++i) {
+    const auto& d = h.doctors[i];
+    if (dept >= 0 && dept != d.dept) continue;
+    if (titleCombo_->currentIndex() > 0 && titleCombo_->currentText() != QString::fromUtf8(d.title)) continue;
+    const auto room = roomLabel(h, d.room);
+    const QStringList text = {QString::fromUtf8(d.code), QString::fromUtf8(d.name), deptName(h, d.dept),
+                              QString::fromUtf8(d.title), QString::fromUtf8(d.skill), room};
+    if (!keyword.isEmpty() && !text.join(QLatin1Char(' ')).contains(keyword, Qt::CaseInsensitive)) continue;
+    const int key = firstSlot(h, i);
+    if (key < 0 && available_->isChecked()) continue;
+    QStringList cells = text.mid(0, 5);
+    cells << (d.room < 0 ? QStringLiteral("待安排") : QString::fromUtf8(h.rooms[d.room].code))
+          << (d.rankCount > 0 ? QStringLiteral("%1 分（%2 人）").arg(QString::number(double(d.rankSum) / d.rankCount, 'f', 1)).arg(d.rankCount)
+                              : QStringLiteral("暂无评价"))
+          << (key < 0 ? QStringLiteral("暂无可约") : timeText(key / 2, key % 2));
+    const int row = table_->rowCount();
+    table_->insertRow(row);
+    if (keep == i) restore = row;
+    for (int col = 0; col < cells.size(); ++col) {
+      auto* item = new QTableWidgetItem(cells[col]);
       item->setData(Qt::UserRole, i);
-      if (c == 6 || c == 7) item->setTextAlignment(Qt::AlignCenter);
-      table_->setItem(r, c, item);
+      item->setToolTip(col == 5 ? room : cells[col]);
+      if (col == 7) item->setForeground(QColor(key < 0 ? "#adb8c4" : "#79dfcb"));
+      table_->setItem(row, col, item);
     }
   }
-  table_->resizeRowsToContents();
-
-  countLabel_->setText(QStringLiteral("共 %1 名医生").arg(hits.size()));
-  if (hits.isEmpty())
-    notifier().warn(QStringLiteral("没有符合条件的医生"));
-  else
-    notifier().info(QStringLiteral("查询到 %1 名医生").arg(hits.size()));
+  if (restore >= 0) table_->selectRow(restore);
+  table_->verticalScrollBar()->setValue(scroll);
+  countLabel_->setText(table_->rowCount() ? QStringLiteral("共 %1 名医生").arg(table_->rowCount())
+      : QStringLiteral("没有符合条件的医生，可清空关键词或重置筛选。"));
 }
-
 }  // namespace qt
