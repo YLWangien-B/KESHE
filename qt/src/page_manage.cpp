@@ -147,8 +147,6 @@ void ManagePage::showPatient(int patient) {
 void ManagePage::onPatientChanged(int index) {
   if (index < 0) return;
   state().patient = index;
-  pendingPatient_ = -1;
-  pendingTicket_.clear();
   fillTable();
 }
 
@@ -227,8 +225,6 @@ void ManagePage::fillTable() {
   if (target >= 0) table_->selectRow(target);
   cancelBtn_->setEnabled(false);
   rateBtn_->setEnabled(false);
-  pendingPatient_ = -1;
-  pendingTicket_.clear();
   onTableSelectionChanged();
 }
 
@@ -245,8 +241,6 @@ void ManagePage::onTableSelectionChanged() {
   }
   QTableWidgetItem* item = table_->item(row, 0);
   if (!item) return;
-  pendingTicket_ = item->text();
-  pendingPatient_ = patientCombo_->currentIndex();
   // 只有「已预约」的才能取消
   QTableWidgetItem* status = table_->item(row, 4);
   cancelBtn_->setEnabled(status && status->text() == QStringLiteral("已预约"));
@@ -307,60 +301,46 @@ void ManagePage::onMove() {
 }
 
 void ManagePage::onCancelClicked() {
-  if (pendingTicket_.isEmpty()) return;
-  Hospital& h = db();
-  QtState& st = state();
-  if (pendingPatient_ < 0) return;
+  const auto* item = table_->item(table_->currentRow(), 0);
+  if (!item || !item->isSelected()) return;
 
-  // 找到这条记录，把关键信息摆出来让用户确认（避免点错）
-  const Booking* target = nullptr;
-  for (int i = 0; i < h.bookings.size(); ++i) {
-    const Booking& b = h.bookings[i];
-    if (b.patient == pendingPatient_ && pendingTicket_ == QString::fromUtf8(b.ticket)) {
-      target = &b;
-      break;
+  auto& h = db();
+  const int index = item->data(Qt::UserRole).toInt();
+  const int patient = patientCombo_->currentIndex();
+  QString detail, ticket;
+  int expectedDoctor = -1;
+  {
+    shared::Lock lock;
+    if (index >= 0 && index < h.bookings.size()) {
+      const auto& b = h.bookings[index];
+      if (b.patient == patient && b.status == BOOKED) {
+        expectedDoctor = b.doctor;
+        ticket = QString::fromUtf8(b.ticket);
+        detail = QStringLiteral("确定取消预约 <b>%1</b> 吗？<br><br>"
+                                "患者：%2<br>医生：%3<br>时间：%4<br>地点：%5<br><br>"
+                                "取消后退回号源，如已签到将一并退出候诊。")
+            .arg(ticket.toHtmlEscaped(), patientLabel(h, patient).toHtmlEscaped(),
+                 doctorLabel(h, b.doctor).toHtmlEscaped(), timeText(b.day, b.slot),
+                 roomLabel(h, h.doctors[b.doctor].room).toHtmlEscaped());
+      }
     }
   }
-  if (!target) {
-    notifier().error(QStringLiteral("没有找到凭证号 %1").arg(pendingTicket_));
+  if (expectedDoctor < 0) {
+    notifier().warn(QStringLiteral("预约状态已更新，请核对当前记录。"));
+    fillTable();
     return;
   }
 
-  const QString detail =
-      QStringLiteral("确定要取消预约 <b>%1</b> 吗？<br><br>"
-                     "患者：%2<br>医生：%3 %4（%5）<br>时间：%6<br>地点：%7<br><br>"
-                     "取消后退回号源，如已签到将一并退出该次候诊。")
-          .arg(pendingTicket_, patientLabel(h, target->patient),
-               QString::fromUtf8(h.doctors[target->doctor].code),
-               QString::fromUtf8(h.doctors[target->doctor].name),
-               QString::fromUtf8(h.doctors[target->doctor].title), timeText(target->day, target->slot),
-               roomName(h, h.doctors[target->doctor].room));
+  if (QMessageBox::question(this, QStringLiteral("确认取消预约"), detail,
+                             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
 
-  const auto ret = QMessageBox::question(this, QStringLiteral("确认取消预约"), detail,
-                                         QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-  if (ret != QMessageBox::Yes) return;
-
-  if (cancelBooking(pendingPatient_, pendingTicket_)) {
-    // 界面层状态：这个患者就是当前选中的
-    st.patient = pendingPatient_;
-    fillTable();
-  }
-}
-
-// 取消一条预约：退回号源 + 递增版本号 + 改状态。
-// 定位用「患者 + 凭证号」这一对，不用当前选中患者：
-// 否则用户中途换了患者，取消的就不是他当初点的那一条了。
-bool ManagePage::cancelBooking(int patient, const QString& ticket) {
-  Hospital& h = db();
-  const QByteArray ticketUtf8 = ticket.toUtf8();
-
-  const auto r = BookingOps::cancel(h, patient, ticketUtf8.constData());
-  if (r.result == BookingOps::OK) {
-    notifier().ok(QStringLiteral("预约 %1 已取消，该时段剩余 %2 个号").arg(ticket).arg(r.left));
-    return true;
-  }
-  notifier().warn(QString::fromUtf8(BookingOps::errorText(r.result)));
-  return false;
+  const auto utf8 = ticket.toUtf8();
+  const auto result = BookingOps::cancel(h, patient, utf8.constData(), expectedDoctor);
+  if (result.result == BookingOps::OK)
+    notifier().ok(QStringLiteral("预约 %1 已取消，该时段剩余 %2 个号").arg(ticket).arg(result.left));
+  else
+    notifier().warn(QStringLiteral("预约已变更，本次取消未执行。请核对最新记录后再操作。"));
+  fillTable();
 }
 
 // 扩展要求第 3 条：对已完成的就诊评价医生。

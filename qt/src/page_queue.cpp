@@ -118,6 +118,7 @@ QueuePage::QueuePage(QWidget* parent) : PageBase(parent) {
   auto* myBox = myBox_ = new QGroupBox(QStringLiteral("我的预约"), this);
   auto* myLayout = new QVBoxLayout(myBox);
   myTable_ = new QTableWidget(myBox);
+  myTable_->setObjectName(QStringLiteral("patientQueueTickets"));
   setupReadOnlyTable(myTable_, 0, 5,
                      {QStringLiteral("凭证号"), QStringLiteral("科室 / 医生"),
                       QStringLiteral("就诊时间"), QStringLiteral("就诊地点"),
@@ -263,6 +264,7 @@ void QueuePage::fillQueueTable() {
 //  患者端：我的预约（含排队状态）
 // =============================================================================
 void QueuePage::fillMyBookings() {
+  shared::Lock lock;
   Hospital& h = db();
   const int patient = state().patient;
   // 只列「已预约」和「已完成」的（取消/作废的不再出现在候诊视角里）
@@ -283,7 +285,9 @@ void QueuePage::fillMyBookings() {
   inBtn_->setVisible(hasActive);
 
   const auto* old = myTable_->item(myTable_->currentRow(), 0);
-  const int keep = state().jumpBooking >= 0 ? state().jumpBooking :
+  const bool activeSelection = old && old->data(Qt::UserRole + 2).toInt() == BOOKED;
+  const bool manualJump = state().jumpBooking >= 0;
+  const int keep = manualJump ? state().jumpBooking :
                    (old ? old->data(Qt::UserRole).toInt() : -1);
   state().jumpBooking = -1;
   const QSignalBlocker block(myTable_);
@@ -325,21 +329,21 @@ void QueuePage::fillMyBookings() {
       if (c == 4) item->setForeground(queueColor);
       item->setData(Qt::UserRole, rows[r]);
       item->setData(Qt::UserRole + 1, b.doctor);
+      item->setData(Qt::UserRole + 2, b.status);
       myTable_->setItem(r, c, item);
     }
   }
   myTable_->resizeRowsToContents();
   int target = rows.indexOf(keep);
-  if (target < 0) {
-    for (int r = 0; r < rows.size(); ++r) {
-      if (h.bookings[rows[r]].status == BOOKED) { target = r; break; }
-    }
-  }
+  if (hasActive && target >= 0 && !manualJump && activeSelection && h.bookings[keep].status == FINISHED)
+    target = -1;
+  if (target < 0) target = rows.indexOf(nextVisit(h, patient).booking);
   myTable_->setCurrentCell(target, 0);
 }
 
 // 下方「我的候诊状态」卡片
 void QueuePage::updateMyQueueStatus() {
+  shared::Lock lock;
   Hospital& h = db();
   const int patient = state().patient;
   const int row = myTable_->currentRow();

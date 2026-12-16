@@ -153,23 +153,15 @@ void HomePage::refreshVisit() {
     if (notice.seq <= h.visits.readThrough[patient]) break;
     if (h.bookings[notice.oldIndex].patient == patient) ++unread;
   }
-  int pendingRating = -1, earliest = kMaxDay * kMaxSlot * 3;
-  const Waiting* waiting = nullptr;
-  activeBooking_ = -1;
-  for (int i = 0; i < h.bookings.size(); ++i) {
-    const auto& b = h.bookings[i];
-    if (b.patient != patient) continue;
-    if (b.status == FINISHED && !b.rated) pendingRating = i;
-    if (b.status != BOOKED) continue;
-    const Waiting* entry = nullptr;
-    if (h.visits.checkedIn[i])
-      for (int j = 0; j < h.waiting.size(); ++j) {
-        const auto& w = h.waiting.at(j);
-        if (w.patient == patient && w.doctor == b.doctor) { entry = &w; break; }
-      }
-    const int priority = entry ? (entry->calledCount ? 0 : 1) : 2;
-    const int order = priority * kMaxDay * kMaxSlot + b.day * kMaxSlot + b.slot;
-    if (order < earliest) { earliest = order; activeBooking_ = i; waiting = entry; }
+  const auto visit = nextVisit(h, patient);
+  activeBooking_ = visit.booking;
+  const Waiting* waiting = visit.waiting;
+  int pendingRating = -1;
+  if (activeBooking_ < 0) {
+    for (int i = h.bookings.size() - 1; i >= 0; --i) {
+      const auto& b = h.bookings[i];
+      if (b.patient == patient && b.status == FINISHED && !b.rated) { pendingRating = i; break; }
+    }
   }
 
   nextBooking_ = activeBooking_;

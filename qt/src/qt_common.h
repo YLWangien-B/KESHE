@@ -44,6 +44,14 @@ QString floorText(int floor);
 // 职称列表（装载的数据里只会出现前四种，界面用作下拉框选项）
 QStringList titleList();
 
+struct VisitFocus {
+  int booking = -1;
+  const Waiting* waiting = nullptr;
+};
+
+// 调用方持有共享锁。叫号优先，其次是已签到，再按预约时段先后。
+VisitFocus nextVisit(const Hospital& h, int patient);
+
 // ------------------------------ 号源状态 ------------------------------
 // 界面按「还有多少号」上色，统一在这里判定，避免各处自己比较 quota - booked。
 enum SlotState {

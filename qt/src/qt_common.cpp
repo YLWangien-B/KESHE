@@ -11,6 +11,29 @@ namespace qt {
 // 注意不能用 QString::fromLocal8Bit —— 那会按系统代码页（GBK）解释，中文全乱。
 static QString u8(const char* s) { return QString::fromUtf8(s); }
 
+VisitFocus nextVisit(const Hospital& h, int patient) {
+  VisitFocus result;
+  int best = kMaxDay * kMaxSlot * 3;
+  for (int i = 0; i < h.bookings.size(); ++i) {
+    const auto& b = h.bookings[i];
+    if (b.patient != patient || b.status != BOOKED) continue;
+    const Waiting* waiting = nullptr;
+    if (h.visits.checkedIn[i]) {
+      for (int j = 0; j < h.waiting.size(); ++j) {
+        const auto& entry = h.waiting.at(j);
+        if (entry.patient == patient && entry.doctor == b.doctor) { waiting = &entry; break; }
+      }
+    }
+    const int priority = waiting ? (waiting->calledCount ? 0 : 1) : 2;
+    const int order = priority * kMaxDay * kMaxSlot + b.day * kMaxSlot + b.slot;
+    if (order < best) {
+      best = order;
+      result = {i, waiting};
+    }
+  }
+  return result;
+}
+
 QString deptName(const Hospital& h, int dept) {
   return (dept >= 0 && dept < h.depts.size()) ? u8(h.depts[dept].name) : QStringLiteral("未知科室");
 }

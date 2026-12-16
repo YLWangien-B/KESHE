@@ -97,7 +97,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     const uint32_t g = shared::generation();
     updateStatusSummary();
-    if (g == lastGeneration_ || QApplication::activeModalWidget()) return;
+    if (g == lastGeneration_) return;
+    if (QApplication::activeModalWidget()) {
+      if (noticeDialogCall_) updateNotices();
+      return;
+    }
     lastGeneration_ = g;
     const int page = currentPage();
     if (page >= 0 && pages_.size() > page && pages_[page] != nullptr) {
@@ -326,10 +330,7 @@ void MainWindow::buildToolBar() {
     calledBtn_->setStyleSheet(QStringLiteral("QPushButton{background:#e0eee3;color:#214c39;font-weight:bold;}"));
     callAction_ = bar->addWidget(calledBtn_);
     callAction_->setVisible(false);
-    connect(calledBtn_, &QPushButton::clicked, this, [this]() {
-      state().jumpBooking = calledBooking_;
-      switchPage(PAGE_QUEUE);
-    });
+    connect(calledBtn_, &QPushButton::clicked, this, &MainWindow::openCalledVisit);
     noticeBtn_ = new QPushButton(QStringLiteral("预约提醒"), bar);
     noticeBtn_->setObjectName(QStringLiteral("noticeButton"));
     bar->addWidget(noticeBtn_);
@@ -601,16 +602,11 @@ void MainWindow::updateNotices() {
     shared::Lock lock;
     const Hospital& h = db();
     const VisitState& v = h.visits;
-    for (int j = 0; j < h.waiting.size() && called.isEmpty(); ++j) {
-      const auto& w = h.waiting.at(j);
-      if (w.patient != patient || !w.calledCount) continue;
-      for (int k = 0; k < h.bookings.size(); ++k) {
-        const auto& b = h.bookings[k];
-        if (b.patient != patient || b.doctor != w.doctor || !v.checkedIn[k]) continue;
-        calledBooking_ = k;
-        called = QStringLiteral("已叫到你  ·  %1 号  %2  →").arg(w.queueNo).arg(doctorName(h, w.doctor));
-        break;
-      }
+    const auto visit = nextVisit(h, patient);
+    if (visit.waiting && visit.waiting->calledCount) {
+      calledBooking_ = visit.booking;
+      called = QStringLiteral("已叫到你  ·  %1 号  %2  →").arg(visit.waiting->queueNo)
+          .arg(doctorName(h, visit.waiting->doctor));
     }
     for (int i = v.notices.size() - 1; i >= 0; --i) {
       const BookingNotice& n = v.notices.at(i);
@@ -627,9 +623,21 @@ void MainWindow::updateNotices() {
   }
   calledBtn_->setText(called);
   callAction_->setVisible(!called.isEmpty());
+  if (noticeDialogCall_) {
+    noticeDialogCall_->setText(called);
+    noticeDialogCall_->setVisible(!called.isEmpty());
+  }
   noticeBtn_->setText(unread ? QStringLiteral("预约提醒  (%1)").arg(unread) : QStringLiteral("预约提醒"));
   noticeBanner_->setText(QStringLiteral("%1 条未读    /    %2      查看详情  →").arg(unread).arg(latest));
   noticeBanner_->setVisible(unread > 0 && currentPage() != PAGE_HOME);
+}
+
+void MainWindow::openCalledVisit() {
+  const int shown = calledBooking_;
+  updateNotices();
+  if (shown < 0 || shown != calledBooking_) return;
+  state().jumpBooking = shown;
+  switchPage(PAGE_QUEUE);
 }
 
 void MainWindow::showNotices() {
@@ -677,6 +685,17 @@ void MainWindow::showNotices() {
   layout->setContentsMargins(20, 18, 20, 18);
   layout->setSpacing(14);
   layout->addWidget(makePageTitle(QStringLiteral("预约提醒")));
+  auto* called = new QPushButton(&dialog);
+  called->setObjectName(QStringLiteral("noticeDialogCall"));
+  called->setStyleSheet(QStringLiteral("QPushButton{background:#e0eee3;color:#214c39;font-weight:bold;text-align:left;}"));
+  layout->addWidget(called);
+  connect(called, &QPushButton::clicked, &dialog, [&]() {
+    const int before = calledBooking_;
+    updateNotices();
+    if (before < 0 || before != calledBooking_) return;
+    dialog.accept();
+    openCalledVisit();
+  });
   auto* list = new QListWidget(&dialog);
   list->setStyleSheet(QStringLiteral("QListWidget::item{padding:10px;}"));
   for (const auto& item : items) {
@@ -726,7 +745,10 @@ void MainWindow::showNotices() {
     }
   });
   if (!items.isEmpty()) list->setCurrentRow(0);
+  noticeDialogCall_ = called;
+  updateNotices();
   dialog.exec();
+  noticeDialogCall_ = nullptr;
   if (currentPage() == PAGE_HOME) pages_[PAGE_HOME]->refreshPage();
   updateNotices();
 }

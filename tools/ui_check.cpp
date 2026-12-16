@@ -21,6 +21,7 @@
 #include "login_dialog.h"
 #include "symptom_text.h"
 #include "qt_app.h"
+#include "qt_common.h"
 #include "qt_role.h"
 #include "qt_theme.h"
 #include "service_extra.h"
@@ -141,7 +142,11 @@ static int patientFlow(MainWindow& w) {
   token("头痛")->click();
   CHECK(click(w, "提取症状") && hasToken("头痛", "纳入") && hasToken("咳嗽", "移除"));
   keywords->clear();
-  CHECK(!hasToken("发热", "移除") && hasToken("咳嗽", "移除"));
+  CHECK(!hasToken("发热", "移除") && !hasToken("头痛", "纳入") && hasToken("咳嗽", "移除"));
+  keywords->setPlainText("头");
+  keywords->clear();  // 清空未经提取的草稿也开启新描述
+  keywords->setPlainText("头疼");
+  CHECK(click(w, "提取症状") && hasToken("头痛", "移除") && hasToken("咳嗽", "移除"));
   const auto repeat = matchSymptomText(h.symptomGraph, "无发烧和咳嗽，但喉咙疼，发热");
   CHECK(repeat.present.size() == 1 && repeat.uncertain.contains(symptom("发热")) &&
         repeat.excluded.contains(symptom("咳嗽")));
@@ -242,7 +247,21 @@ static int patientFlow(MainWindow& w) {
   CHECK(shot(w, "called"));
   CHECK(click(w, "已叫到你") && w.currentPage() == PAGE_QUEUE);
   const int other = doc == h.findDoctor("D1") ? h.findDoctor("D3") : h.findDoctor("D1");
-  CHECK(Shift::transfer(h, doc, 0, 0, other).moved == 1 && !h.visits.checkedIn[0]);
+  // 管理端在患者确认取消时换班，旧确认不能取消接班医生的凭证。
+  state().jumpBooking = 0;
+  w.switchPage(PAGE_MANAGE);
+  bool shifted = false;
+  QTimer::singleShot(60, &w, [&]() {
+    for (auto* top : QApplication::topLevelWidgets()) {
+      auto* box = qobject_cast<QMessageBox*>(top);
+      if (!box || !box->isVisible() || box->windowTitle() != "确认取消预约") continue;
+      shifted = Shift::transfer(h, doc, 0, 0, other).moved == 1;
+      box->button(QMessageBox::Yes)->click();
+      return;
+    }
+  });
+  CHECK(click(w, "取消预约") && shifted);
+  CHECK(h.bookings[0].doctor == other && h.bookings[0].status == BOOKED && !h.visits.checkedIn[0]);
   CHECK(StopClinic::applyAndReschedule(h, other, 0, 0).rescheduled == 1);
   poll();
   auto* called = w.findChild<QPushButton*>("calledButton");
@@ -290,6 +309,74 @@ static int patientFlow(MainWindow& w) {
   CHECK(click(w, "查看其他科室") && w.currentPage() == PAGE_HOME);
   CHECK(click(w, "心血管内科") && w.currentPage() == PAGE_BOOK);
   CHECK(Health::check(h).ok());
+  return 0;
+}
+
+static int liveUpdatesFlow(MainWindow& w) {
+  auto& h = db();
+  const int patient = state().patient;
+  const int doctorLate = h.findDoctor("D4"), doctorEarly = h.findDoctor("D5"), doctorChanged = h.findDoctor("D7");
+  const auto later = BookingOps::create(h, patient, doctorLate, 1, 0);
+  const auto earlier = BookingOps::create(h, patient, doctorEarly, 0, 0);
+  CHECK(later.result == BookingOps::OK && earlier.result == BookingOps::OK);
+  CHECK(BookingOps::create(h, patient, doctorChanged, 2, 0).result == BookingOps::OK);
+  CHECK(StopClinic::applyAndReschedule(h, doctorChanged, 2, 0).rescheduled == 1);
+  CHECK(Queue::checkIn(h, patient, doctorLate, later.index) == QUEUE_OK &&
+        Queue::checkIn(h, patient, doctorEarly, earlier.index) == QUEUE_OK);
+  w.switchPage(PAGE_HOME);
+
+  bool callsEntered = false, dialogOpenedQueue = false;
+  QTimer::singleShot(80, &w, [&]() {
+    int who = -1;
+    callsEntered = Queue::callNext(h, doctorLate, who) == QUEUE_OK &&
+                   Queue::callNext(h, doctorEarly, who) == QUEUE_OK;
+  });
+  QTimer::singleShot(1000, &w, [&]() {
+    for (auto* top : QApplication::topLevelWidgets()) {
+      auto* dialog = qobject_cast<QDialog*>(top);
+      if (!dialog || !dialog->isVisible() || dialog->windowTitle() != "预约提醒") continue;
+      auto* called = dialog->findChild<QPushButton*>("noticeDialogCall");
+      if (called && called->isVisible() && called->text().contains(doctorName(h, doctorEarly))) {
+        dialogOpenedQueue = shot(*dialog, "called-during-notice");
+        called->click();
+      } else {
+        dialog->reject();
+      }
+      return;
+    }
+  });
+  CHECK(click(w, "查看预约变更") && callsEntered && dialogOpenedQueue && w.currentPage() == PAGE_QUEUE);
+  auto* tickets = w.findChild<QTableWidget*>("patientQueueTickets");
+  CHECK(tickets && tickets->currentRow() >= 0 &&
+        tickets->item(tickets->currentRow(), 0)->text() == QString::fromUtf8(earlier.booking.ticket));
+
+  w.switchPage(PAGE_HOME);
+  auto* toolbar = w.findChild<QPushButton*>("calledButton");
+  CHECK(toolbar && toolbar->text().contains(doctorName(h, doctorEarly)) && toolbar->isVisible());
+  CHECK(click(w, "查看候诊") && tickets->item(tickets->currentRow(), 0)->text() == QString::fromUtf8(earlier.booking.ticket));
+  CHECK(Queue::finish(h, patient, doctorEarly) == QUEUE_OK);
+  poll();
+  CHECK(tickets->currentRow() >= 0 &&
+        tickets->item(tickets->currentRow(), 0)->text() == QString::fromUtf8(later.booking.ticket));
+
+  const Booking active = h.bookings[h.bookings.size() - 1];
+  state().jumpToBooking = true;
+  state().jumpDoctor = active.doctor;
+  state().jumpDay = active.day;
+  state().jumpSlot = active.slot;
+  w.switchPage(PAGE_BOOK);
+  CHECK(BookingOps::cancel(h, patient, active.ticket).result == BookingOps::OK);
+  // 赶在下一次轮询前点旧冲突入口，应留在原页刷新号源。
+  for (auto* button : w.findChildren<QPushButton*>())
+    if (button->isVisible() && button->text() == "查看冲突预约") {
+      button->click();
+      break;
+    }
+  CHECK(w.currentPage() == PAGE_BOOK);
+  bool bookable = false;
+  for (auto* button : w.findChildren<QPushButton*>())
+    if (button->isVisible() && button->isEnabled() && button->text() == "确认预约") bookable = true;
+  CHECK(bookable && Health::check(h).ok());
   return 0;
 }
 
@@ -401,7 +488,7 @@ int main(int argc, char** argv) {
   w.show();
   w.afterLoad();
   QApplication::processEvents();
-  const int result = isPatient() ? patientFlow(w) : adminFlow(w);
+  const int result = isPatient() ? (patientFlow(w) || liveUpdatesFlow(w)) : adminFlow(w);
   if (!result) std::printf("[PASS] %s: %d UI checks\n", roleName(), checks);
   return result;
 }

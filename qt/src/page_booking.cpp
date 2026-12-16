@@ -110,6 +110,20 @@ BookingPage::BookingPage(QWidget* parent) : PageBase(parent) {
   side->addWidget(recoveryBtn_);
   connect(recoveryBtn_, &QPushButton::clicked, this, [this]() {
     if (recoveryPage_ == PAGE_MANAGE) {
+      bool stillConflicts = false;
+      {
+        shared::Lock lock;
+        const auto& h = db();
+        const auto& st = state();
+        if (conflictingBooking_ >= 0 && conflictingBooking_ < h.bookings.size()) {
+          const auto& b = h.bookings[conflictingBooking_];
+          stillConflicts = b.patient == st.patient && b.status == BOOKED && b.day == st.day && b.slot == st.slot;
+        }
+      }
+      if (!stillConflicts) {
+        updateSlotInfo();
+        return;
+      }
       state().jumpBooking = conflictingBooking_;
       onShowMyBookings();
       return;

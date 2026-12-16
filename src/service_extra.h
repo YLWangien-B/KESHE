@@ -415,14 +415,14 @@ inline const char* errorText(Result r) {
   }
 }
 
-inline Receipt cancel(Hospital& h, int patient, const char* ticket) {
+inline Receipt cancel(Hospital& h, int patient, const char* ticket, int expectedDoctor = -1) {
   shared::Lock lock;
   Receipt r;
   r.result = NOT_FOUND;
   for (int i = 0; i < h.bookings.size(); ++i) {
     Booking& b = h.bookings[i];
     if (b.patient != patient || std::strcmp(b.ticket, ticket) != 0) continue;
-    if (b.status != BOOKED) {
+    if (b.status != BOOKED || (expectedDoctor >= 0 && b.doctor != expectedDoctor)) {
       r.result = NOT_ACTIVE;
       return r;
     }
