@@ -9,8 +9,8 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
-#include <QLineEdit>
-#include <QRegularExpression>
+#include <QPlainTextEdit>
+#include <QShortcut>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QTableWidget>
@@ -19,49 +19,73 @@
 #include "qt_app.h"
 #include "qt_common.h"
 #include "service_extra.h"
+#include "symptom_text.h"
 
 namespace qt {
 
 namespace {
+constexpr int kMaxDescription = 240;
 constexpr int kMaxPick = kMaxPickedSymptom;  // 一次最多选几个症状（与 service.h 的 kMaxPickedSymptom 一致）
 }
 
 TriagePage::TriagePage(QWidget* parent) : PageBase(parent) {
   auto* root = new QVBoxLayout(this);
-
+  root->setContentsMargins(20, 16, 20, 14);
+  root->setSpacing(10);
   root->addWidget(makePageTitle(QStringLiteral("智能导诊")));
-  root->addWidget(makeHint(QStringLiteral("勾选至多 8 种症状，查看匹配科室和推荐理由。结果用于演示挂号流程，不能用于诊断。")));
+  root->addWidget(makeHint(QStringLiteral("核对症状后查看推荐科室。结果仅供挂号参考。")));
 
   auto* body = new QHBoxLayout();
 
   // ---------------- 左：选症状 ----------------
-  auto* leftBox = new QGroupBox(QStringLiteral("选择症状（最多 %1 个）").arg(kMaxPick), this);
+  auto* leftBox = new QGroupBox(QStringLiteral("你的症状"), this);
+  leftBox->setMinimumWidth(365);
   auto* leftLayout = new QVBoxLayout(leftBox);
-
-  auto* quick = new QHBoxLayout;
-  keywords_ = new QLineEdit(leftBox);
+  leftLayout->addWidget(makeHint(QStringLiteral("描述哪里不舒服，也可直接在下面勾选。")));
+  keywords_ = new QPlainTextEdit(leftBox);
   keywords_->setObjectName(QStringLiteral("symptomKeywords"));
-  keywords_->setPlaceholderText(QStringLiteral("如 发热 咳嗽"));
-  keywords_->setClearButtonEnabled(true);
-  keywords_->setMaxLength(100);
-  connect(keywords_, &QLineEdit::textChanged, this, [this](const QString& text) {
-    if (!text.isEmpty() || !pickedLabel_) return;
-    int count = 0;
-    for (auto* box : symptomBoxes_) if (box->isChecked()) ++count;
-    pickedLabel_->setText(QStringLiteral("已选 %1 个症状（最多 %2 个）").arg(count).arg(kMaxPick));
-  });
-  auto* match = new QPushButton(QStringLiteral("勾选"), leftBox);
-  quick->addWidget(keywords_, 1);
+  keywords_->setPlaceholderText(QStringLiteral("如 头疼，嗓子也疼"));
+  keywords_->setFixedHeight(62);
+  keywords_->setTabChangesFocus(true);
+  leftLayout->addWidget(keywords_);
+  auto* quick = new QHBoxLayout;
+  auto* match = new QPushButton(QStringLiteral("提取症状"), leftBox);
+  quick->addStretch();
   quick->addWidget(match);
   leftLayout->addLayout(quick);
+  extraction_ = makeHint(QString());
+  extraction_->setObjectName(QStringLiteral("extractionSummary"));
+  extraction_->setTextFormat(Qt::PlainText);
+  extraction_->hide();
+  leftLayout->addWidget(extraction_);
+  leftLayout->addWidget(makeHint(QStringLiteral("核对下方勾选，最多保留 8 项。")));
+  connect(keywords_, &QPlainTextEdit::textChanged, this, [this]() {
+    const auto text = keywords_->toPlainText().trimmed();
+    if (text == parsedText_) return;
+    if (text.isEmpty()) {
+      for (int id : suggested_) {
+        QSignalBlocker block(symptomBoxes_[id]);
+        symptomBoxes_[id]->setChecked(false);
+      }
+      suggested_.clear();
+      parsedText_.clear();
+      updateSelection();
+    }
+    extraction_->hide();
+    clearResults();
+  });
   connect(match, &QPushButton::clicked, this, &TriagePage::matchKeywords);
-  connect(keywords_, &QLineEdit::returnPressed, this, &TriagePage::matchKeywords);
+  auto* extractShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Return")), keywords_);
+  extractShortcut->setContext(Qt::WidgetShortcut);
+  connect(extractShortcut, &QShortcut::activated, this, &TriagePage::matchKeywords);
 
   auto* scroll = new QScrollArea(leftBox);
   scroll->setWidgetResizable(true);
+  scroll->setFrameShape(QFrame::NoFrame);
   symptomBody_ = new QWidget(scroll);
   symptomGrid_ = new QGridLayout(symptomBody_);
-  symptomGrid_->setSpacing(6);
+  symptomGrid_->setContentsMargins(2, 2, 2, 2);
+  symptomGrid_->setVerticalSpacing(5);
   scroll->setWidget(symptomBody_);
   leftLayout->addWidget(scroll, 1);
 
@@ -80,22 +104,21 @@ TriagePage::TriagePage(QWidget* parent) : PageBase(parent) {
   body->addWidget(leftBox, 0);
 
   // ---------------- 右：推荐结果 ----------------
-  auto* rightBox = new QGroupBox(QStringLiteral("推荐科室（按匹配得分排序）"), this);
+  auto* rightBox = new QGroupBox(QStringLiteral("推荐科室"), this);
   auto* rightLayout = new QVBoxLayout(rightBox);
 
   resultTable_ = new QTableWidget(rightBox);
+  resultTable_->setObjectName(QStringLiteral("triageResults"));
   setupReadOnlyTable(resultTable_, 0, 6,
                      {QStringLiteral("名次"), QStringLiteral("科室"), QStringLiteral("得分"),
                       QStringLiteral("命中症状"), QStringLiteral("位置"),
-                      QStringLiteral("医生推荐（最多三位）")},
+                      QStringLiteral("推荐医生")},
                      false);  // 最后一列不拉伸：6 列固定宽度加起来会超出可用宽度
   // 前五列按内容给固定宽度；最后一列吃掉剩余空间并允许换行显示多位医生
-  resultTable_->setColumnWidth(0, 52);
-  resultTable_->setColumnWidth(1, 120);
-  resultTable_->setColumnWidth(2, 56);
-  resultTable_->setColumnWidth(3, 190);
-  resultTable_->setColumnWidth(4, 130);
-  resultTable_->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
+  auto* header = resultTable_->horizontalHeader();
+  header->setSectionResizeMode(QHeaderView::ResizeToContents);
+  header->setSectionResizeMode(3, QHeaderView::Stretch);
+  header->setSectionResizeMode(5, QHeaderView::Stretch);
   rightLayout->addWidget(resultTable_, 1);
 
   // 「去预约该科室」：导诊完直接跳到预约页，并把这个科室筛出来。
@@ -105,13 +128,12 @@ TriagePage::TriagePage(QWidget* parent) : PageBase(parent) {
   goBookingBtn_->setToolTip(
       QStringLiteral("跳到「在线预约」并筛出该科室的医生（也可以直接双击结果行）"));
   goBookingBtn_->setEnabled(false);
-  rightLayout->addWidget(goBookingBtn_);
+  goBookingBtn_->setObjectName(QStringLiteral("primary"));
 
-  detailLabel_ = makeHint(QStringLiteral(
-      "选中一个科室后，这里会列出它的全部出诊医生 —— 导诊只到「科室」这一层，"
-      "选哪位医生是下一步的事。"));
+  detailLabel_ = makeHint(QStringLiteral("确认症状后，点「开始导诊」查看匹配结果。"));
   detailLabel_->setMinimumHeight(60);
   rightLayout->addWidget(detailLabel_);
+  rightLayout->addWidget(goBookingBtn_, 0, Qt::AlignRight);
 
   body->addWidget(rightBox, 1);
   root->addLayout(body, 1);
@@ -141,7 +163,11 @@ void TriagePage::buildSymptomChecks() {
 
   // 数量没变就不用重建（症状是所有数据里最稳定的一类，基本不会变）
   const int want = h.symptomGraph.symptomCount();
-  if (symptomBoxes_.size() == want && want > 0) return;
+  bool same = symptomBoxes_.size() == want;
+  for (int i = 0; same && i < want; ++i)
+    same = symptomBoxes_[i]->text() == QString::fromUtf8(h.symptomGraph.symptomName(i));
+  if (same) return;
+  suggested_.clear();
 
   // 数量变了才重建。这里用 delete 而不是 deleteLater：
   // 立刻销毁，父控件下的子控件数量马上就是对的，不会留下「半删除」的中间态。
@@ -154,22 +180,15 @@ void TriagePage::buildSymptomChecks() {
     delete item;
   }
 
-  const int cols = 3;  // 每行三个
+  const int cols = 4;
   for (int i = 0; i < h.symptomGraph.symptomCount(); ++i) {
     auto* cb = new QCheckBox(QString::fromUtf8(h.symptomGraph.symptomName(i)), symptomBody_);
     symptomBoxes_.append(cb);
     symptomGrid_->addWidget(cb, i / cols, i % cols);
-    connect(cb, &QCheckBox::checkStateChanged, this, [this](int) {
-      int n = 0;
-      for (QCheckBox* b : symptomBoxes_)
-        if (b->isChecked()) ++n;
-      for (QCheckBox* b : symptomBoxes_) b->setEnabled(n < kMaxPick || b->isChecked());
-      selectedDept_ = -1;
-      goBookingBtn_->setEnabled(false);
-      lastResult_ = TriageResult();
-      resultTable_->setRowCount(0);
-      detailLabel_->setText(QStringLiteral("点击「开始导诊」更新推荐结果。"));
-      pickedLabel_->setText(QStringLiteral("已选 %1 个症状（最多 %2 个）").arg(n).arg(kMaxPick));
+    connect(cb, &QCheckBox::toggled, this, [this, i]() {
+      suggested_.remove(i);
+      updateSelection();
+      clearResults();
     });
   }
   symptomGrid_->setRowStretch((h.symptomGraph.symptomCount() + cols - 1) / cols, 1);
@@ -178,58 +197,96 @@ void TriagePage::buildSymptomChecks() {
 void TriagePage::refreshPage() {
   buildSymptomChecks();
   // 共享区刷新不清空患者正在填写的症状。
-  if (lastResult_.count && keywords_->text().isEmpty()) {
+  if (lastResult_.count && keywords_->toPlainText().trimmed() == parsedText_) {
     const int row = resultTable_->currentRow();
     onRunTriage();
     if (row > 0 && row < lastResult_.count) { resultTable_->selectRow(row); onResultClicked(row, 0); }
   }
 }
 
-// 只匹配词表中的完整名称。保留手动勾选，未识别的词留在输入框中便于修正。
+void TriagePage::updateSelection() {
+  int count = 0;
+  for (const auto* box : symptomBoxes_) if (box->isChecked()) ++count;
+  for (auto* box : symptomBoxes_) box->setEnabled(count < kMaxPick || box->isChecked());
+  pickedLabel_->setText(QStringLiteral("已选 %1 / %2").arg(count).arg(kMaxPick));
+}
+
+void TriagePage::clearResults() {
+  selectedDept_ = -1;
+  goBookingBtn_->setEnabled(false);
+  lastResult_ = TriageResult{};
+  resultTable_->setRowCount(0);
+  detailLabel_->setText(QStringLiteral("确认症状后，点「开始导诊」查看匹配结果。"));
+  detailLabel_->setToolTip(QString());
+}
+
 void TriagePage::matchKeywords() {
-  const auto tokens = keywords_->text().split(QRegularExpression(QStringLiteral("[\\s,，、;；]+")), Qt::SkipEmptyParts);
-  if (tokens.isEmpty()) { keywords_->setFocus(); return; }
-  QStringList missing;
-  int n = 0;
-  for (const auto& word : tokens) {
-    bool matched = false;
-    for (auto* box : symptomBoxes_) {
-      if (box->text() != word) continue;
-      if (!box->isEnabled()) break;
-      if (!box->isChecked()) { box->setChecked(true); ++n; }
-      matched = true;
-      break;
+  const auto text = keywords_->toPlainText().trimmed();
+  if (text.size() > kMaxDescription) {
+    extraction_->setText(QStringLiteral("描述最多 %1 字，请缩短后再提取。").arg(kMaxDescription));
+    extraction_->show();
+    clearResults();
+    return;
+  }
+  parsedText_ = text;
+  const auto matches = matchSymptomText(db().symptomGraph, parsedText_);
+  for (int id : suggested_)
+    if (id < symptomBoxes_.size() && !matches.present.contains(id)) {
+      QSignalBlocker block(symptomBoxes_[id]);
+      symptomBoxes_[id]->setChecked(false);
     }
-    if (!matched && !missing.contains(word)) missing << word;
+  QSet<int> remaining;
+  QStringList selected, overLimit;
+  int count = 0;
+  for (const auto* box : symptomBoxes_) if (box->isChecked()) ++count;
+  for (int id : matches.present) {
+    auto* box = symptomBoxes_[id];
+    if (box->isChecked()) {
+      if (suggested_.contains(id)) remaining.insert(id);
+    } else {
+      if (count >= kMaxPick) { overLimit << box->text(); continue; }
+      QSignalBlocker block(box);
+      box->setChecked(true);
+      remaining.insert(id);
+      ++count;
+    }
+    selected << box->text();
   }
-  keywords_->setText(missing.join(QLatin1Char(' ')));
-  if (!missing.isEmpty()) {
-    pickedLabel_->setText(QStringLiteral("框内 %1 个词未勾选，请检查名称或 8 项上限。").arg(missing.size()));
-    keywords_->setFocus();
-  } else if (n == 0) {
-    pickedLabel_->setText(QStringLiteral("这些症状已选中，请核对后开始导诊。"));
-  }
+  suggested_ = remaining;
+  QStringList lines;
+  if (!selected.isEmpty()) lines << QStringLiteral("已匹配  %1").arg(selected.join(QStringLiteral("、")));
+  if (!matches.excluded.isEmpty()) lines << QStringLiteral("描述为没有  %1").arg(matches.excluded.join(QStringLiteral("、")));
+  if (!matches.uncertain.isEmpty()) lines << QStringLiteral("请手动确认  %1").arg(matches.uncertain.join(QStringLiteral("、")));
+  if (!overLimit.isEmpty()) lines << QStringLiteral("超过上限  %1").arg(overLimit.join(QStringLiteral("、")));
+  if (!matches.unrecognized.isEmpty())
+    lines << QStringLiteral("未识别  %1").arg(matches.unrecognized.join(QStringLiteral("、")));
+  extraction_->setText(lines.isEmpty() ? QStringLiteral("可以输入症状描述，或直接在下方勾选。") : lines.join(QLatin1Char('\n')));
+  extraction_->show();
+  updateSelection();
+  clearResults();
 }
 
 void TriagePage::onClearPicked() {
   keywords_->clear();
-  selectedDept_ = -1;
-  goBookingBtn_->setEnabled(false);
-  for (QCheckBox* cb : symptomBoxes_) cb->setChecked(false);
-  resultTable_->setRowCount(0);
-  lastResult_ = TriageResult();
-  pickedLabel_->setText(QStringLiteral("已选 0 个症状（最多 %1 个）").arg(kMaxPick));
-  detailLabel_->setText(QStringLiteral(
-      "选中症状后点「开始导诊」。得分 = 所选症状与该科室的关联强度之和；"
-      "得分相同的科室按先来后到排，保证同样的输入得到同样的推荐。"));
+  parsedText_.clear();
+  suggested_.clear();
+  for (auto* box : symptomBoxes_) {
+    QSignalBlocker block(box);
+    box->setChecked(false);
+  }
+  extraction_->hide();
+  updateSelection();
+  clearResults();
 }
 
 void TriagePage::onRunTriage() {
   Hospital& h = db();
-
-  if (!keywords_->text().trimmed().isEmpty()) {
+  const auto text = keywords_->toPlainText().trimmed();
+  if (!text.isEmpty() && text != parsedText_) {
     matchKeywords();
-    if (!keywords_->text().trimmed().isEmpty()) return;
+    if (text == parsedText_)
+      detailLabel_->setText(QStringLiteral("请核对选中项，再点一次「开始导诊」。"));
+    return;
   }
   // 收集选中的症状顶点号
   int picked[BipartiteGraph::kMaxSymptoms];
@@ -238,11 +295,11 @@ void TriagePage::onRunTriage() {
     if (symptomBoxes_[i]->isChecked()) picked[n++] = i;
 
   if (n == 0) {
-    notifier().warn(QStringLiteral("请先至少选择一个症状"));
+    detailLabel_->setText(QStringLiteral("请先勾选至少一个症状。"));
     return;
   }
 
-  pickedLabel_->setText(QStringLiteral("已选 %1 个症状（最多 %2 个）").arg(n).arg(kMaxPick));
+  updateSelection();
   lastResult_ = Triage::run(h, picked, n);
 
   // 命中的症状名列表，拼成一句话
@@ -279,8 +336,7 @@ void TriagePage::onRunTriage() {
       if (c == 0 || c == 2) item->setTextAlignment(Qt::AlignCenter);
       if (c == 1) {
         // 名次列用科室色做标记，和平面图的配色对应
-        const QColor dc = deptColor(it.dept);
-        item->setForeground(dc.lighter(150));
+        item->setForeground(QColor("#285d48"));
       }
       item->setToolTip(cells[c]);
       resultTable_->setItem(r, c, item);
@@ -309,10 +365,9 @@ void TriagePage::onResultClicked(int row, int) {
   goBookingBtn_->setEnabled(true);
 
   QStringList lines;
-  Hospital& hh = db();
-  for (int i = 0; i < hh.doctors.size(); ++i) {
-    if (hh.doctors[i].dept != it.dept) continue;
-    const Doctor& d = hh.doctors[i];
+  for (int i = 0; i < h.doctors.size(); ++i) {
+    if (h.doctors[i].dept != it.dept) continue;
+    const Doctor& d = h.doctors[i];
     QString rank = QStringLiteral("暂无评价");
     if (d.rankCount > 0)
       rank = QStringLiteral("%1 分").arg(
@@ -327,8 +382,8 @@ void TriagePage::onResultClicked(int row, int) {
                                  : QStringLiteral("本周暂无适合你的号源，可在预约页查看其他科室");
   goBookingBtn_->setText(available ? QStringLiteral("去预约该科室") : QStringLiteral("查看科室排班"));
   detailLabel_->setTextFormat(Qt::PlainText);
-  detailLabel_->setText(QStringLiteral("%1    /    %2    /    共 %3 名医生\n%4")
-      .arg(deptName(h, it.dept), next).arg(lines.size()).arg(lines.mid(0, 3).join(QLatin1Char('\n'))));
+  detailLabel_->setText(QStringLiteral("%1\n%2 · 共 %3 名医生")
+      .arg(deptName(h, it.dept), next).arg(lines.size()));
   detailLabel_->setToolTip(lines.join(QLatin1Char('\n')));
 }
 

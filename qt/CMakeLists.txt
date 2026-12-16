@@ -65,6 +65,7 @@ set(APP_SOURCES
     src/qt_widgets.h
     src/floor_plan.cpp
     src/floor_plan.h
+    src/symptom_text.cpp
     src/page_triage.cpp
     src/page_triage.h
     src/page_doctor.cpp

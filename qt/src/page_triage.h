@@ -3,11 +3,13 @@
  * ========================================================================== */
 #pragma once
 
+#include <QSet>
+
 #include "qt_widgets.h"
 #include "service.h"
 
 class QCheckBox;
-class QLineEdit;
+class QPlainTextEdit;
 class QGridLayout;
 class QLabel;
 class QPushButton;
@@ -34,7 +36,12 @@ class TriagePage : public PageBase {
  private:
   void buildSymptomChecks();
   void matchKeywords();
-  QLineEdit* keywords_ = nullptr;
+  void updateSelection();
+  void clearResults();
+  QPlainTextEdit* keywords_ = nullptr;
+  QLabel* extraction_ = nullptr;
+  QString parsedText_;
+  QSet<int> suggested_;  // 用户手工调整后不再由提取结果控制
 
   QWidget* symptomBody_ = nullptr;    // 复选框的父控件（在 QScrollArea 里）
   QGridLayout* symptomGrid_ = nullptr;

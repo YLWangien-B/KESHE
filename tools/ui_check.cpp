@@ -9,6 +9,7 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPushButton>
@@ -16,7 +17,9 @@
 #include <QTemporaryDir>
 #include <QTimer>
 
+#include "floor_plan.h"
 #include "login_dialog.h"
+#include "symptom_text.h"
 #include "qt_app.h"
 #include "qt_role.h"
 #include "qt_theme.h"
@@ -85,21 +88,35 @@ static int patientFlow(MainWindow& w) {
   CHECK(click(w, "重置") && doctors->rowCount() == h.doctors.size());
   w.switchPage(PAGE_HOME);
   CHECK(click(w, "按症状导诊"));
-  auto* keywords = w.findChild<QLineEdit*>("symptomKeywords");
+  auto* keywords = w.findChild<QPlainTextEdit*>("symptomKeywords");
   CHECK(keywords && keywords->isVisible());
-  keywords->setText("发热 咳嗽、发热 未收录");
-  CHECK(click(w, "勾选"));
-  CHECK(keywords->text() == "未收录");
-  keywords->clear();
-  int picked = 0;
+  keywords->setPlainText("有点发烧但不咳嗽、胸闷，可能头疼，嗓子也疼");
+  // DeepSeek 提供的否定并列、口语和不确定词用例。
+  CHECK(click(w, "提取症状"));
+  auto* extraction = w.findChild<QLabel*>("extractionSummary");
+  CHECK(extraction && extraction->text().contains("描述为没有  咳嗽、胸闷") &&
+        extraction->text().contains("请手动确认  头痛"));
+  QStringList picked;
   for (auto* box : w.findChildren<QCheckBox*>())
-    if (box->isVisible() && box->isChecked()) ++picked;
-  CHECK(picked == 2);
+    if (box->isVisible() && box->isChecked()) picked << box->text();
+  CHECK(picked == QStringList({"发热", "咽痛"}));
+  keywords->setPlainText("嗓子疼，老咳，咳嗽，那个词");
+  CHECK(click(w, "提取症状") && extraction->text().contains("未识别  那个词"));
+  CHECK(extraction->text().contains("已匹配  咽痛、咳嗽"));
+  const auto repeat = matchSymptomText(h.symptomGraph, "无发烧和咳嗽，但喉咙疼，发热");
+  CHECK(repeat.present.size() == 1 && repeat.uncertain.contains("发热") && repeat.excluded.contains("咳嗽"));
+  const auto negation = matchSymptomText(h.symptomGraph, "没发烧，就是有点头疼");
+  CHECK(negation.present.size() == 1 && negation.present[0] == h.symptomGraph.findSymptom("头痛"));
+  const auto absent = matchSymptomText(h.symptomGraph, "发烧也没有，未出现明显胸闷");
+  CHECK(absent.present.isEmpty() && absent.excluded.size() == 2);
+  keywords->setPlainText("发热 咳嗽 咳痰 胸闷 心悸 气短 头晕 头痛 腹痛");
+  CHECK(click(w, "提取症状") && extraction->text().contains("超过上限  腹痛"));
+  CHECK(click(w, "清空"));
+  keywords->setPlainText("有点发烧但不咳嗽、胸闷，可能头疼，嗓子也疼");
   CHECK(click(w, "开始导诊"));
-  bool cleanHint = true;
-  for (auto* label : w.findChildren<QLabel*>())
-    if (label->isVisible() && label->text().contains("个词未勾选")) cleanHint = false;
-  CHECK(cleanHint);
+  auto* results = w.findChild<QTableWidget*>("triageResults");
+  CHECK(results && results->rowCount() == 0);
+  CHECK(click(w, "开始导诊") && results->rowCount() > 0);
   CHECK(shot(w, "triage-result"));
   CHECK(click(w, "去预约该科室") && w.currentPage() == PAGE_BOOK);
   w.switchPage(PAGE_HOME);
@@ -132,8 +149,25 @@ static int patientFlow(MainWindow& w) {
   CHECK(lifts && lifts->isVisible());
   lifts->click();
   CHECK(state().route.totalDistance == 80 && state().route.floorChanges == 1);
+  auto* plan = w.findChild<FloorPlanView*>("floorPlan");
+  auto* steps = w.findChild<QListWidget*>("routeSteps");
+  auto* playback = w.findChild<QLabel*>("routePlaybackStatus");
+  CHECK(plan && steps && playback && plan->hasPlayback() && steps->count() == 4);
+  CHECK(click(w, "播放路线") && plan->isPlaying());
+  poll();
+  CHECK(click(w, "暂停") && !plan->isPlaying() && plan->currentStep() >= 1);
+  steps->setCurrentRow(1);
+  CHECK(plan->currentStep() == 1 && playback->text().contains("乘电梯"));
   CHECK(shot(w, "elevator"));
+  CHECK(click(w, "继续播放") && plan->isPlaying());
+  steps->setCurrentRow(3);
+  CHECK(!plan->isPlaying() && playback->text().contains("已到达"));
+  CHECK(click(w, "重播路线") && plan->currentStep() == 0);
+  w.switchPage(PAGE_HOME);
+  CHECK(!plan->isPlaying());
+  w.switchPage(PAGE_ROUTE);
   CHECK(click(w, "交换起终点") && state().routeFrom == h.findRoom("RA207") && state().route.totalDistance == 80);
+  CHECK(plan->currentStep() == 0 && !plan->isPlaying());
   lifts->click();
   CHECK(state().route.totalDistance == 20);
   w.switchPage(PAGE_HOME);
