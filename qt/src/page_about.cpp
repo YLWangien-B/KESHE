@@ -126,10 +126,10 @@ void AboutPage::fillHealth() {
 
   QString html;
   if (r.ok()) {
-    html = QStringLiteral("<b style='color:#6ec87e'>数据自检通过</b>　预约记录 %1 条，待就诊 %2 条。已完成的就诊计入已用号源。")
+    html = QStringLiteral("<b style='color:#32704c'>数据自检通过</b>　预约记录 %1 条，待就诊 %2 条。已完成的就诊计入已用号源。")
                .arg(r.totalBookings).arg(r.activeBookings);
   } else {
-    html = QStringLiteral("<b style='color:#ff9498'>需要核对</b>　少计号源 %1 处，引用异常 %2 条，负值 %3 处，超额 %4 处，重复时段 %5 条。"
+    html = QStringLiteral("<b style='color:#9d3442'>需要核对</b>　少计号源 %1 处，引用异常 %2 条，负值 %3 处，超额 %4 处，重复时段 %5 条。"
                           "自动修复只补足少计的号源。")
                .arg(r.slotUnder).arg(r.badBooking + r.badWaiting).arg(r.negativeBooked)
                .arg(r.overQuota).arg(r.conflicts);
@@ -137,7 +137,7 @@ void AboutPage::fillHealth() {
   if (r.slotOver > 0)
     html += QStringLiteral("<br>另有 %1 个时段的已用号源多于有效及已完成记录，请核对来源。").arg(r.slotOver);
   if (r.nearCapacity > 0) {
-    html += QStringLiteral("<br><span style='color:#d8b050;'>⚠ 有 %1 张表已用达到 90% 容量，"
+    html += QStringLiteral("<br><span style='color:#80531b;'>⚠ 有 %1 张表已用达到 90% 容量，"
                            "再涨就会开始丢记录。</span>")
                 .arg(r.nearCapacity);
   }

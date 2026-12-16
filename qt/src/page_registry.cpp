@@ -159,7 +159,7 @@ void RegistryPage::onAddPatient() {
   connect(box, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
   connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
   auto* error = makeHint(QString());
-  error->setStyleSheet(QStringLiteral("color:#ffaaaa;"));
+  error->setStyleSheet(QStringLiteral("color:#9b342f;"));
   form->insertRow(form->rowCount() - 1, error);
   while (dlg.exec() == QDialog::Accepted) {
     const QByteArray code = codeEdit->text().trimmed().toUtf8();
@@ -230,7 +230,7 @@ void RegistryPage::onAddDoctor() {
   connect(box, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
   connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
   auto* error = makeHint(QString());
-  error->setStyleSheet(QStringLiteral("color:#ffaaaa;"));
+  error->setStyleSheet(QStringLiteral("color:#9b342f;"));
   form->insertRow(form->rowCount() - 1, error);
   while (dlg.exec() == QDialog::Accepted) {
     const QByteArray code = codeEdit->text().trimmed().toUtf8();

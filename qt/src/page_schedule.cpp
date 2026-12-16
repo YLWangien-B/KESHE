@@ -32,7 +32,7 @@ SchedulePage::SchedulePage(QWidget* parent) : PageBase(parent) {
 
   layout->addWidget(makePageTitle(QStringLiteral("排班管理")));
   layout->addWidget(makeHint(QStringLiteral(
-      "点空白班次新增排班，点已排班的格子调整号源或处理停诊、换班。共享模式下变更保存在本机，重载文本会重置排班。")));
+      "选择一个时段，查看号源和受影响的预约，或调整排班。")));
 
   // ---- 筛选行 ----
   auto* filterRow = new QHBoxLayout();
@@ -180,6 +180,7 @@ void SchedulePage::onModeChanged(int index) {
   doctorCombo_->setVisible(byDoctor);
   deptCombo_->setVisible(!byDoctor);
   views_->setCurrentIndex(byDoctor ? 0 : 1);
+  views_->setFixedHeight(byDoctor ? 128 : 211);
   if (byDoctor)
     fillByDoctor();
   else
@@ -263,7 +264,7 @@ void SchedulePage::fillByDoctor() {
   doctorTable_->horizontalHeader()->setStretchLastSection(true);
 
   // 文案要跟角色一致：管理端点格子只是选中，并不会跳到预约页
-  hintLabel_->setText(QStringLiteral("格内显示余号 / 总号源"));
+  hintLabel_->setText(QStringLiteral("余号 / 总号源"));
 
   for (int s = 0; s < 2; ++s) {
     for (int d = 0; d < kMaxDay; ++d) {
@@ -281,7 +282,7 @@ void SchedulePage::fillByDoctor() {
       item->setTextAlignment(Qt::AlignCenter);
       const QColor c = slotColor(state1);
       if (state1 == SLOT_NONE || state1 == SLOT_STOPPED) {
-        item->setForeground(QColor(0x9A, 0xA0, 0xA6));
+        item->setForeground(QColor(0x55, 0x65, 0x5D));
       } else {
         item->setBackground(QColor(c.red(), c.green(), c.blue(), 60));
       }
@@ -339,7 +340,7 @@ void SchedulePage::fillByDept() {
           const QColor c = slotColor(stt);
           item->setBackground(QColor(c.red(), c.green(), c.blue(), 50));
         } else {
-          item->setForeground(QColor(0x9A, 0xA0, 0xA6));
+          item->setForeground(QColor(0x55, 0x65, 0x5D));
         }
         deptTable_->setItem(r, col, item);
       }
@@ -455,7 +456,7 @@ void SchedulePage::onStopClicked() {
       .arg(doctorName(scratch, doc), timeText(day, slot))));
   auto* summary = makeHint(QStringLiteral("有效预约 %1 条    /    自动改约 %2 条    /    取消后需自行重约 %3 条")
                            .arg(plan.affected).arg(plan.rescheduled).arg(plan.failed));
-  if (plan.failed) summary->setStyleSheet(QStringLiteral("color:#ffca80;"));
+  if (plan.failed) summary->setStyleSheet(QStringLiteral("color:#80531b;"));
   layout->addWidget(summary);
   QStringList lines;
   const auto& notices = scratch.visits.notices;

@@ -219,10 +219,10 @@ void QueuePage::fillQueueTable() {
       status = QStringLiteral("等待中");
     } else if (callCount == 1) {
       status = QStringLiteral("已叫号，请进诊室");
-      color = QColor(0x6E, 0xC8, 0x7E);
+      color = QColor(0x32, 0x70, 0x4C);
     } else {
       status = QStringLiteral("已过号 %1 次，再叫不到就重新排队").arg(callCount - 1);
-      color = QColor(0xD8, 0xB0, 0x50);
+      color = QColor(0x80, 0x53, 0x1B);
     }
     const QStringList cells = {
         QString::number(w.queueNo),
@@ -248,7 +248,7 @@ void QueuePage::fillQueueTable() {
       QStringLiteral("%1 %2 号 · %3").arg(called ? QStringLiteral("已叫到") : QStringLiteral("下一位"))
           .arg(h.waiting.at(order.first()).queueNo)
           .arg(patientName(h, h.waiting.at(order.first()).patient).toHtmlEscaped());
-  summary_->setText(QStringLiteral("<b style='color:#74dfca'>%1</b>　　 本诊室 %2 人　 /　 全院 %3 人")
+  summary_->setText(QStringLiteral("<b style='color:#2d644e'>%1</b>　　 本诊室 %2 人　 /　 全院 %3 人")
                         .arg(head).arg(order.size()).arg(h.waiting.size()));
 }
 
@@ -282,20 +282,20 @@ void QueuePage::fillMyBookings() {
     const Booking& b = h.bookings[rows[r]];
 
     QString queueText;
-    QColor queueColor(0x8A, 0x91, 0x99);
+    QColor queueColor(0x55, 0x65, 0x5D);
     const Waiting* w = h.visits.checkedIn[rows[r]] ? findWaiting(h, patient, b.doctor) : nullptr;
     if (b.status == FINISHED) {
       queueText = QStringLiteral("已完成");
-      queueColor = QColor(0x6E, 0xC8, 0x7E);
+      queueColor = QColor(0x32, 0x70, 0x4C);
     } else if (w != nullptr) {
       if (w->calledCount == 0) {
         queueText = QStringLiteral("已签到 · 排队号 %1 · 前面 %2 人")
                         .arg(w->queueNo)
                         .arg(Queue::waitingAhead(h, patient, b.doctor));
-        queueColor = QColor(0x6E, 0xC8, 0x7E);
+        queueColor = QColor(0x32, 0x70, 0x4C);
       } else {
         queueText = QStringLiteral("已叫号 · 请进诊室（排队号 %1）").arg(w->queueNo);
-        queueColor = QColor(0xD8, 0xB0, 0x50);
+        queueColor = QColor(0x80, 0x53, 0x1B);
       }
     } else {
       queueText = QStringLiteral("未签到");
@@ -335,7 +335,7 @@ void QueuePage::updateMyQueueStatus() {
   const int row = myTable_->currentRow();
   if (patient < 0 || row < 0) {
     queueStatus_->setText(QStringLiteral(
-        "<span style='color:#8a9199;'>选中上面的一条预约，再点「签到排队」。</span>"));
+        "<span style='color:#54665c;'>选中上面的一条预约，再点「签到排队」。</span>"));
     inBtn_->setEnabled(false);
     return;
   }
@@ -353,7 +353,7 @@ void QueuePage::updateMyQueueStatus() {
 
   if (b.status == FINISHED) {
     queueStatus_->setText(QStringLiteral(
-        "<span style='color:#6ec87e;'>这次就诊已完成。</span><br>"
+        "<span style='color:#32704c;'>这次就诊已完成。</span><br>"
         "可以到「预约管理」里给 %1 医生评价。")
                               .arg(QString::fromUtf8(d.name)));
     inBtn_->setEnabled(false);
@@ -383,7 +383,7 @@ void QueuePage::updateMyQueueStatus() {
   const int pos = Queue::positionOf(h, patient, b.doctor);
   if (w->calledCount == 0) {
     queueStatus_->setText(
-        QStringLiteral("<span style='color:#6ec87e;'><b>已签到</b></span> · "
+        QStringLiteral("<span style='color:#32704c;'><b>已签到</b></span> · "
                        "排队号 <b>%1</b> · 前面还有 <b>%2</b> 人（第 %3 位）<br>"
                        "医生：%4 · %5<br>请在候诊区等候，叫到名字再进诊室。")
             .arg(w->queueNo)
@@ -392,7 +392,7 @@ void QueuePage::updateMyQueueStatus() {
             .arg(QString::fromUtf8(d.name), roomName(h, d.room)));
   } else {
     queueStatus_->setText(
-        QStringLiteral("<span style='color:#d8b050;'><b>已经叫到你了！</b></span> · "
+        QStringLiteral("<span style='color:#80531b;'><b>已经叫到你了！</b></span> · "
                        "排队号 <b>%1</b>（第 %2 位）<br>"
                        "请立刻到 %3 找 %4 医生。")
             .arg(w->queueNo)

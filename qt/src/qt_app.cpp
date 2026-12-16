@@ -57,11 +57,11 @@ namespace {
 const char* kBottomBarStyle =
     "QPushButton{"
     "  border:none; border-top:2px solid transparent; background:transparent;"
-    "  color:#8a9199; font-size:13px; padding:6px 2px;"
+    "  color:#43574c; font-size:14px; padding:6px 2px;"
     "}"
-    "QPushButton:hover{ color:#c9d3de; }"
+    "QPushButton:hover{ background:#f0f4ef; }"
     "QPushButton:checked{"
-    "  color:#6fb3ff; border-top:2px solid #4a9eff; font-weight:bold;"
+    "  color:#244f3d; border-top:2px solid #285d48; background:#ebf2ec; font-weight:bold;"
     "}";
 }  // namespace
 
@@ -254,8 +254,10 @@ void MainWindow::afterLoad() {
   // 患者端落在首页（一眼看清"下次什么时候来"），管理端落在今日候诊
   if (isPatient())
     switchPage(PAGE_HOME);
-  else
+  else {
+    resizeDocks({navDock_}, {174}, Qt::Horizontal);
     switchPage(PAGE_QUEUE);
+  }
 }
 
 // =============================================================================
@@ -309,10 +311,10 @@ void MainWindow::buildToolBar() {
   bar->setMovable(false);
   bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
 
-  auto* brand = new QLabel(isPatient() ? QStringLiteral("  门诊服务    /    %1").arg(patientName(db(), state().patient))
-                                       : QStringLiteral("  门诊管理    /    医院工作台"), bar);
+  auto* brand = new QLabel(isPatient() ? QStringLiteral("门诊服务  ·  %1").arg(patientName(db(), state().patient))
+                                       : QStringLiteral("门诊管理"), bar);
   brand->setTextFormat(Qt::PlainText);
-  brand->setStyleSheet(QStringLiteral("font-weight:600; font-size:15px; color:#d9ecfa;"));
+  brand->setStyleSheet(QStringLiteral("font-weight:600; font-size:16px; color:#214c39;"));
   bar->addWidget(brand);
   auto* spacer = new QWidget(bar);
   spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -320,7 +322,7 @@ void MainWindow::buildToolBar() {
   if (isPatient()) {
     calledBtn_ = new QPushButton(bar);
     calledBtn_->setObjectName(QStringLiteral("calledButton"));
-    calledBtn_->setStyleSheet(QStringLiteral("QPushButton{background:#86ebd3;color:#0b2d31;font-weight:bold;}"));
+    calledBtn_->setStyleSheet(QStringLiteral("QPushButton{background:#e0eee3;color:#214c39;font-weight:bold;}"));
     callAction_ = bar->addWidget(calledBtn_);
     callAction_->setVisible(false);
     connect(calledBtn_, &QPushButton::clicked, this, [this]() {
@@ -345,7 +347,7 @@ void MainWindow::buildPatientNav() {
   bottomBar_ = new QWidget(this);
   bottomBar_->setObjectName(QStringLiteral("bottomBar"));
   bottomBar_->setStyleSheet(QStringLiteral(
-      "#bottomBar{background:#1b2027;border-top:1px solid #2c333c;}"));
+      "#bottomBar{background:white;border-top:1px solid #d9e0d9;}"));
 
   auto* row = new QHBoxLayout(bottomBar_);
   row->setContentsMargins(4, 2, 4, 2);
@@ -356,7 +358,7 @@ void MainWindow::buildPatientNav() {
     auto* b = new QPushButton(groupLabels_[k], bottomBar_);
     b->setCheckable(true);
     b->setAutoExclusive(true);
-    b->setMinimumHeight(56);
+    b->setMinimumHeight(46);
     b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     b->setStyleSheet(QString::fromLatin1(kBottomBarStyle));
     b->setCursor(Qt::PointingHandCursor);
@@ -374,8 +376,8 @@ void MainWindow::buildPatientNav() {
   noticeBanner_ = new QPushButton(central);
   noticeBanner_->setCursor(Qt::PointingHandCursor);
   noticeBanner_->setStyleSheet(QStringLiteral(
-      "QPushButton{background:#46361e;color:#ffe1a0;border:none;text-align:left;"
-      "padding:10px 20px;border-radius:0;font-weight:600;} QPushButton:hover{background:#584425;}"));
+      "QPushButton{background:#fbefda;color:#64491f;border:none;text-align:left;"
+      "padding:10px 20px;border-radius:0;font-weight:600;} QPushButton:hover{background:#f5e5c8;}"));
   noticeBanner_->hide();
   connect(noticeBanner_, &QPushButton::clicked, this, &MainWindow::showNotices);
   v->addWidget(noticeBanner_);
@@ -395,12 +397,13 @@ void MainWindow::buildAdminNav() {
   nav_ = new QListWidget(navDock_);
   for (int k = 0; k < groupLabels_.size(); ++k) nav_->addItem(groupLabels_[k]);
   nav_->setCurrentRow(0);
-  nav_->setMinimumWidth(170);
+  nav_->setMinimumWidth(155);
+  navDock_->setFeatures(QDockWidget::NoDockWidgetFeatures);
   nav_->setStyleSheet(QStringLiteral(
-      "QListWidget{border:none;background:#1b2027;color:#c9d3de;font-size:14px;}"
+      "QListWidget{border:none;background:#ecefe9;color:#304339;font-size:14px;}"
       "QListWidget::item{padding:12px 14px;border-left:3px solid transparent;}"
-      "QListWidget::item:selected{background:#232b35;color:#6fb3ff;"
-      "border-left:3px solid #4a9eff;}"));
+      "QListWidget::item:selected{background:#dce9df;color:#214c39;"
+      "border-left:3px solid #34654f;}"));
 
   connect(nav_, &QListWidget::currentRowChanged, this, [this](int row) {
     if (syncingNav_) return;
@@ -431,9 +434,7 @@ void MainWindow::buildLogDock() {
   dock->setWidget(log_);
   addDockWidget(Qt::BottomDockWidgetArea, dock);
   viewMenu_->addAction(dock->toggleViewAction());
-  // 患者端做成手机 App 的样子：日志面板默认收起，需要时从「视图」打开。
-  // 管理端保持常显 —— 排障和审计都靠它。
-  if (isPatient()) dock->hide();
+  dock->hide();
 }
 
 void MainWindow::buildStatusBar() {
@@ -679,7 +680,7 @@ void MainWindow::showNotices() {
   list->setStyleSheet(QStringLiteral("QListWidget::item{padding:10px;}"));
   for (const auto& item : items) {
     auto* line = new QListWidgetItem(item.title, list);
-    if (item.unread) line->setForeground(QColor("#ffcf80"));
+    if (item.unread) line->setForeground(QColor("#865517"));
   }
   layout->addWidget(list, 1);
   list->setVisible(!items.isEmpty());

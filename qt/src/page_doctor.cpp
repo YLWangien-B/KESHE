@@ -175,7 +175,7 @@ void DoctorPage::runQuery() {
       auto* item = new QTableWidgetItem(cells[col]);
       item->setData(Qt::UserRole, i);
       item->setToolTip(col == 5 ? room : cells[col]);
-      if (col == 7) item->setForeground(QColor(key < 0 ? "#adb8c4" : "#79dfcb"));
+      if (col == 7) item->setForeground(QColor(key < 0 ? "#526359" : "#2d644e"));
       table_->setItem(row, col, item);
     }
   }

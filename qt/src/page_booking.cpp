@@ -55,8 +55,8 @@ BookingPage::BookingPage(QWidget* parent) : PageBase(parent) {
   grid_ = new SlotGrid(this);
   left->addWidget(grid_);
   auto* legend = makeHint(QStringLiteral(
-      "<span style='color:#6ddbc7'>● 可预约</span>　　 <span style='color:#ffce75'>● 余号紧张</span>　　"
-      "<span style='color:#fa9498'>● 已满</span>　　 灰色为不出诊或停诊"));
+      "<span style='color:#2d644e'>● 可预约</span>　　 <span style='color:#80531b'>● 余号紧张</span>　　"
+      "<span style='color:#9d3442'>● 已满</span>　　 灰色为不出诊或停诊"));
   left->addWidget(legend);
   left->addSpacing(6);
   alternatives_ = new QLabel(this);
@@ -86,7 +86,7 @@ BookingPage::BookingPage(QWidget* parent) : PageBase(parent) {
 
   auto* panel = new QFrame(this);
   panel->setObjectName(QStringLiteral("selectionPanel"));
-  panel->setStyleSheet(QStringLiteral("#selectionPanel {background:#182839;border:1px solid #2d465e;border-radius:12px;}"));
+  panel->setStyleSheet(QStringLiteral("#selectionPanel {background:#ffffff;border:1px solid #d6dfd7;border-radius:6px;}"));
   auto* side = new QVBoxLayout(panel);
   side->setContentsMargins(18, 16, 18, 16);
   side->setSpacing(12);
@@ -331,12 +331,12 @@ void BookingPage::updateSlotInfo() {
       : QString();
   slotInfo_->setText(QStringLiteral(
       "<span style='font-size:20px;font-weight:600;'>%1</span>　%2<br>%3 · %4<p>患者评分　%5</p>"
-      "<p style='color:#a6b8c9'>出诊地点<br><span style='color:#e2ecf6'>%6</span></p>"
+      "<p style='color:#54665c'>出诊地点<br><span style='color:#23342d'>%6</span></p>"
       "<p style='font-size:16px'><b>%7</b>　%8</p><span style='color:%9'>%10</span>")
       .arg(doctorName(h, doc).toHtmlEscaped(), QString::fromUtf8(d.code).toHtmlEscaped(),
            deptName(h, dept).toHtmlEscaped(), QString::fromUtf8(d.title), QString::fromUtf8(rating),
            roomLabel(h, d.room).toHtmlEscaped(), timeText(day, slot), quota,
-           available ? QStringLiteral("#6ddbc7") : QStringLiteral("#ffce75"), reason));
+           available ? QStringLiteral("#2d644e") : QStringLiteral("#80531b"), reason));
   if (h.bookings.full()) return;
 
   auto setOption = [](QPushButton* button, int doctor, int day, int slot, const QString& title) {

@@ -74,7 +74,7 @@ void SlotGrid::paintEvent(QPaintEvent*) {
   QFont bold = font();
   bold.setBold(true);
   p.setFont(bold);
-  p.setPen(QColor(0xC8, 0xCE, 0xD6));
+  p.setPen(QColor(0x40, 0x52, 0x48));
   for (int d = 0; d < kMaxDay; ++d) {
     const QRect r(cellRect(d, 0).x(), 4, cellRect(d, 0).width(), kHeaderH - 6);
     p.drawText(r, Qt::AlignCenter, dayText(d));
@@ -97,21 +97,21 @@ void SlotGrid::paintEvent(QPaintEvent*) {
       const bool busy = state().loggedIn && st != SLOT_NONE && st != SLOT_STOPPED &&
                         BookingOps::sameSlotConflict(h, state().patient, d, s);
       const bool open = st == SLOT_OK || st == SLOT_TIGHT;
-      p.setBrush(busy ? QColor("#383251") :
-                 st == SLOT_OK ? QColor("#19433f") :
-                 st == SLOT_TIGHT ? QColor("#4d3b22") :
-                 st == SLOT_FULL ? QColor("#512d37") : QColor("#1a2837"));
+      p.setBrush(busy ? QColor("#eee9f4") :
+                 st == SLOT_OK ? QColor("#e5efe7") :
+                 st == SLOT_TIGHT ? QColor("#fbefda") :
+                 st == SLOT_FULL ? QColor("#f6e5e7") : QColor("#eff1ed"));
 
       // 边框：选中 > 悬停 > 普通
       const bool selected = (d == selDay_ && s == selSlot_);
       const bool hovered = (d == hoverDay_ && s == hoverSlot_);
       QPen pen;
       if (selected) {
-        pen = QPen(QColor("#8ed8ff"), 2.5);
+        pen = QPen(QColor("#327153"), 2.5);
       } else if (hovered) {
-        pen = QPen(QColor(0xFF, 0xFF, 0xFF, 0xB0), 1.5);
+        pen = QPen(QColor(0x75, 0x91, 0x82), 1.5);
       } else {
-        pen = QPen(QColor(0x2A, 0x2D, 0x31), 1.0);
+        pen = QPen(QColor(0xCD, 0xD7, 0xCE), 1.0);
       }
       p.setPen(pen);
       p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 5, 5);
@@ -119,19 +119,19 @@ void SlotGrid::paintEvent(QPaintEvent*) {
       // 文字：有排班就「余/总」，没排班就「不出诊」
       p.setFont(small);
       if (busy) {
-        p.setPen(QColor("#d6c3ff"));
+        p.setPen(QColor("#65407a"));
         p.drawText(r, Qt::AlignCenter, QStringLiteral("已约时段"));
       } else if (st == SLOT_NONE) {
-        p.setPen(QColor(0x9A, 0xA0, 0xA6));
+        p.setPen(QColor(0x56, 0x65, 0x5D));
         p.drawText(r, Qt::AlignCenter, QStringLiteral("不出诊"));
       } else if (st == SLOT_STOPPED) {
-        p.setPen(QColor(0xD8, 0xD8, 0xD8));
+        p.setPen(QColor(0x85, 0x3B, 0x42));
         p.drawText(r, Qt::AlignCenter, QStringLiteral("停诊"));
       } else {
         const int left = h.remaining(doctor_, d, s);
         const int quota = h.slot(doctor_, d, s).quota;
         // 选中格用深色字压在浅色底上，其余用白字
-        p.setPen(!open ? QColor("#fa9498") : st == SLOT_TIGHT ? QColor("#ffce75") : QColor("#91f0da"));
+        p.setPen(!open ? QColor("#9d3442") : st == SLOT_TIGHT ? QColor("#80531b") : QColor("#2d644e"));
         p.drawText(r, Qt::AlignCenter, QStringLiteral("%1 / %2").arg(left).arg(quota));
       }
     }
@@ -210,7 +210,7 @@ void setupReadOnlyTable(QTableWidget* table, int rows, int cols, const QStringLi
 
 void markRow(QTableWidget* table, int row, bool marked) {
   if (row < 0 || row >= table->rowCount()) return;
-  const QColor bg = marked ? QColor(0x5A, 0x46, 0x22) : QColor(Qt::transparent);
+  const QColor bg = marked ? QColor(0xFA, 0xEC, 0xCD) : QColor(Qt::transparent);
   for (int c = 0; c < table->columnCount(); ++c) {
     if (QTableWidgetItem* it = table->item(row, c)) it->setBackground(bg);
   }

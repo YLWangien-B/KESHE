@@ -191,8 +191,8 @@ void ManagePage::fillTable() {
     for (int c = 0; c < cells.size(); ++c) {
       auto* item = new QTableWidgetItem(cells[c]);
       item->setData(Qt::UserRole, rows[r]);  // 记住它在 h.bookings 里的下标
-      if (b.status == BOOKED && c == 4) item->setForeground(QColor(0x6E, 0xC8, 0x7E));
-      if (b.status != BOOKED) item->setForeground(QColor(0x9A, 0xA0, 0xA6));
+      if (b.status == BOOKED && c == 4) item->setForeground(QColor(0x32, 0x70, 0x4C));
+      if (b.status != BOOKED) item->setForeground(QColor(0x55, 0x65, 0x5D));
       table_->setItem(r, c, item);
     }
   }
