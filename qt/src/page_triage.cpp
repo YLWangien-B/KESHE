@@ -168,6 +168,8 @@ TriagePage::TriagePage(QWidget* parent) : PageBase(parent) {
   });
   connect(keywords_, &QPlainTextEdit::textChanged, this, [this]() {
     const auto text = keywords_->toPlainText().trimmed();
+    // 清空原描述后，后续重新输入的症状不应继承上一回的排除。
+    if (text.isEmpty()) dismissed_.clear();
     if (text == parsedText_) return;
     for (int id : suggested_) {
       QSignalBlocker block(symptomBoxes_[id]);
@@ -262,7 +264,7 @@ void TriagePage::updateReview() {
   for (int i = 0; i < symptomBoxes_.size(); ++i) {
     if (symptomBoxes_[i]->isChecked()) rows[Included].append(i);
     else if (matches_.excluded.contains(i) || (dismissed_.contains(i) &&
-        (parsedText_.isEmpty() || matches_.present.contains(i) || matches_.uncertain.contains(i))))
+        (matches_.present.contains(i) || matches_.uncertain.contains(i))))
       rows[Excluded].append(i);
     else if (matches_.uncertain.contains(i) || matches_.present.contains(i)) rows[ToConfirm].append(i);
   }
