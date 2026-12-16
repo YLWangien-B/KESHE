@@ -104,11 +104,10 @@ SymptomMatches matchSymptomText(const BipartiteGraph& graph, const QString& inpu
     }
   }
   for (int id : seenOrder) {
-    const auto name = QString::fromUtf8(graph.symptomName(id));
     switch (evidence[id]) {
       case Present: result.present.append(id); break;
-      case Excluded: result.excluded.append(name); break;
-      default: result.uncertain.append(name); break;
+      case Excluded: result.excluded.append(id); break;
+      default: result.uncertain.append(id); break;
     }
   }
   return result;

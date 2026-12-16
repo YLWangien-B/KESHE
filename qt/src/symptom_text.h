@@ -9,8 +9,8 @@ namespace qt {
 
 struct SymptomMatches {
   QVector<int> present;
-  QStringList excluded;
-  QStringList uncertain;
+  QVector<int> excluded;
+  QVector<int> uncertain;
   QStringList unrecognized;
 };
 

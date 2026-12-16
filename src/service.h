@@ -61,8 +61,9 @@ struct TriageResult {
 class Triage {
  public:
   // picked 是患者选中的症状顶点号（调用方已去掉重复）。
-  // 返回按得分降序排列的推荐科室。
-  static TriageResult run(const Hospital& h, const int* picked, int pickCount) {
+  // 可排除指定科室，或把确有匹配的指定科室放在首位。原始得分始终保留。
+  static TriageResult run(const Hospital& h, const int* picked, int pickCount,
+                          int excludedDept = -1, int preferredDept = -1) {
     TriageResult result;
     const BipartiteGraph& g = h.symptomGraph;
 
@@ -71,7 +72,8 @@ class Triage {
       result.picked[result.pickedCount++] = picked[i];
 
     // 对每个科室做一次邻域加权求和，命中的按得分插入排序
-    for (int d = 0; d < g.departmentCount(); ++d) scoreDept(g, d, result);
+    for (int d = 0; d < g.departmentCount(); ++d)
+      if (d != excludedDept) scoreDept(g, d, preferredDept, result);
     return result;
   }
 
@@ -83,7 +85,7 @@ class Triage {
   //  这就是二部图上的邻域加权求和：科室是中心，它的邻居症状里被选中的那些，
   //  把边权贡献给它的得分。
   // ---------------------------------------------------------------------
-  static void scoreDept(const BipartiteGraph& g, int dept, TriageResult& result) {
+  static void scoreDept(const BipartiteGraph& g, int dept, int preferredDept, TriageResult& result) {
     int score = 0;
     int matched[kMaxMatchedPerDept];
     int matchCount = 0;
@@ -105,7 +107,12 @@ class Triage {
     // 用通用的插入排序把推荐结果按得分从大到小排好。
     // 结果集最多 5 条，而且要求得分相同时保持先来后到，插入排序正合适。
     // 排序算法本身在 ds_sort.h 里，与业务无关，可以单独自检。
-    insertSorted(result.items, result.count, kMaxTriageResult, item, GreaterScore());
+    insertSorted(result.items, result.count, kMaxTriageResult, item,
+                 [preferredDept](const TriageItem& a, const TriageItem& b) {
+                   if (a.dept == preferredDept) return b.dept != preferredDept;
+                   if (b.dept == preferredDept) return false;
+                   return a.score > b.score;
+                 });
   }
 };
 
