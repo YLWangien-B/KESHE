@@ -39,9 +39,9 @@ tools\run_sandbox.bat
 
 | 需求 | 可见的结果 | 核心代码 |
 | --- | --- | --- |
-| 导诊 | 短句提取、常用口语、否定和不确定提示，核对勾选后列出加权推荐 | [症状匹配](qt/src/symptom_text.cpp) · [二部图](src/service.h) |
+| 导诊 | 短句提取，可直接核对已纳入、待确认和已排除的症状，按就诊人筛选并显示匹配依据和最早号源 | [症状匹配](qt/src/symptom_text.cpp) · [二部图](src/service.h) |
 | 医生查询 | 按科室、职称、姓名、编号、擅长、诊室和余号组合筛选 | [查询页](qt/src/page_doctor.cpp) |
-| 预约、取消和改约 | 原子扣号、冲突检查、凭证历史、同科替代与相近科室推荐 | [BookingOps 和 Referral](src/service_extra.h) |
+| 预约、取消和改约 | 原子扣号、冲突凭证直达、同科最早号源与相近科室推荐 | [BookingOps 和 Referral](src/service_extra.h) |
 | 排班、停诊和换班 | 增排、调号、改约预演、确认前校验版本、个人已读进度 | [排班页](qt/src/page_schedule.cpp) · [提醒](qt/src/qt_app.cpp) |
 | 就诊路线 | 分楼层连续路线、方向箭头、步行与换层动画、暂停和逐步定位 | [地图](qt/src/floor_plan.cpp) · [路线页](qt/src/page_route.cpp) |
 | 候诊和评价 | 按凭证签到、叫号、过号回队、完成后一次评分 | [队列](src/service_queue.h) · [评价与排名](src/service_extra.h) |

@@ -72,6 +72,32 @@ static int patientFlow(MainWindow& w) {
   CHECK(w.currentPage() == PAGE_HOME);
   w.switchPage(PAGE_REGISTRY);
   CHECK(w.currentPage() == PAGE_HOME);
+  w.switchPage(PAGE_QUEUE);
+  auto* queueEmpty = w.findChild<QWidget*>("queueEmpty");
+  CHECK(queueEmpty && queueEmpty->isVisible() && shot(w, "queue-empty"));
+  CHECK(click(w, "去预约") && w.currentPage() == PAGE_BOOK);
+  w.switchPage(PAGE_MANAGE);
+  auto* manageEmpty = w.findChild<QWidget*>("manageEmpty");
+  CHECK(manageEmpty && manageEmpty->isVisible() && shot(w, "manage-empty"));
+  CHECK(click(w, "去预约") && w.currentPage() == PAGE_BOOK);
+  state().jumpToBooking = true;
+  state().jumpDoctor = h.findDoctor("D1");
+  state().jumpDay = 1;
+  state().jumpSlot = 0;
+  w.switchPage(PAGE_BOOK);
+  CHECK(click(w, "选最早可约时段") && state().day == 0 && state().slot == 0);
+  {
+    const int dept = h.depts.push(Department{});
+    CHECK(dept >= 0);
+    std::snprintf(h.depts[dept].name, sizeof(Department::name), "%s", "暂无医生样例");
+    state().jumpDept = dept;
+    w.switchPage(PAGE_BOOK);
+    auto* info = w.findChild<QLabel*>("bookingSlotInfo");
+    CHECK(info && info->text().contains("暂无医生") && shot(w, "booking-empty"));
+    CHECK(click(w, "按症状导诊") && w.currentPage() == PAGE_TRIAGE);
+    CHECK(h.depts.removeAt(dept));
+  }
+  w.switchPage(PAGE_HOME);
   CHECK(click(w, "找医生") && w.currentPage() == PAGE_DOCTOR);
   auto* search = w.findChild<QLineEdit*>("doctorSearch");
   CHECK(search && search->isVisible());
@@ -90,34 +116,61 @@ static int patientFlow(MainWindow& w) {
   CHECK(click(w, "按症状导诊"));
   auto* keywords = w.findChild<QPlainTextEdit*>("symptomKeywords");
   CHECK(keywords && keywords->isVisible());
-  keywords->setPlainText("有点发烧但不咳嗽、胸闷，可能头疼，嗓子也疼");
-  // DeepSeek 提供的否定并列、口语和不确定词用例。
-  CHECK(click(w, "提取症状"));
-  auto* extraction = w.findChild<QLabel*>("extractionSummary");
-  CHECK(extraction && extraction->text().contains("描述为没有  咳嗽、胸闷") &&
-        extraction->text().contains("请手动确认  头痛"));
-  QStringList picked;
-  for (auto* box : w.findChildren<QCheckBox*>())
-    if (box->isVisible() && box->isChecked()) picked << box->text();
-  CHECK(picked == QStringList({"发热", "咽痛"}));
-  keywords->setPlainText("嗓子疼，老咳，咳嗽，那个词");
-  CHECK(click(w, "提取症状") && extraction->text().contains("未识别  那个词"));
-  CHECK(extraction->text().contains("已匹配  咽痛、咳嗽"));
+  const auto symptom = [&h](const char* name) { return h.symptomGraph.findSymptom(name); };
+  const auto token = [&](const char* name) {
+    return w.findChild<QPushButton*>(QStringLiteral("symptomReview_%1").arg(symptom(name)));
+  };
+  const auto hasToken = [&](const char* name, const QString& action) {
+    auto* b = token(name);
+    return b && b->isVisible() && b->accessibleName().startsWith(action);
+  };
+  auto* results = w.findChild<QTableWidget*>("triageResults");
+  auto* audience = w.findChild<QComboBox*>("triageAudience");
+  CHECK(results && audience);
+
+  keywords->setPlainText("不发烧，可能有点咳嗽，嗓子也疼");
+  CHECK(click(w, "提取症状") && results->rowCount() == 0);
+  CHECK(hasToken("咽痛", "移除") && hasToken("发热", "纳入") && hasToken("咳嗽", "纳入"));
+  CHECK(click(w, "开始导诊") && results->rowCount() == 1 && results->item(0, 1)->text() == "咽痛 +2");
+  token("咳嗽")->click();
+  CHECK(results->rowCount() == 0 && click(w, "开始导诊") && results->rowCount() > 1);
+
+  // 人工排除后重复提取，不能在后台重新勾上。只清描述时保留人工纳入项。
+  keywords->setPlainText("头疼 发烧");
+  CHECK(click(w, "提取症状") && hasToken("头痛", "移除") && hasToken("发热", "移除"));
+  token("头痛")->click();
+  CHECK(click(w, "提取症状") && hasToken("头痛", "纳入") && hasToken("咳嗽", "移除"));
+  keywords->clear();
+  CHECK(!hasToken("发热", "移除") && hasToken("咳嗽", "移除"));
   const auto repeat = matchSymptomText(h.symptomGraph, "无发烧和咳嗽，但喉咙疼，发热");
-  CHECK(repeat.present.size() == 1 && repeat.uncertain.contains("发热") && repeat.excluded.contains("咳嗽"));
-  const auto negation = matchSymptomText(h.symptomGraph, "没发烧，就是有点头疼");
-  CHECK(negation.present.size() == 1 && negation.present[0] == h.symptomGraph.findSymptom("头痛"));
+  CHECK(repeat.present.size() == 1 && repeat.uncertain.contains(symptom("发热")) &&
+        repeat.excluded.contains(symptom("咳嗽")));
   const auto absent = matchSymptomText(h.symptomGraph, "发烧也没有，未出现明显胸闷");
   CHECK(absent.present.isEmpty() && absent.excluded.size() == 2);
-  keywords->setPlainText("发热 咳嗽 咳痰 胸闷 心悸 气短 头晕 头痛 腹痛");
-  CHECK(click(w, "提取症状") && extraction->text().contains("超过上限  腹痛"));
   CHECK(click(w, "清空"));
-  keywords->setPlainText("有点发烧但不咳嗽、胸闷，可能头疼，嗓子也疼");
-  CHECK(click(w, "开始导诊"));
-  auto* results = w.findChild<QTableWidget*>("triageResults");
-  CHECK(results && results->rowCount() == 0);
-  CHECK(click(w, "开始导诊") && results->rowCount() > 0);
+  keywords->setPlainText("发热 咳嗽 咳痰 胸闷 心悸 气短 头晕 头痛 腹痛");
+  CHECK(click(w, "提取症状") && hasToken("腹痛", "纳入") && !token("腹痛")->isEnabled());
+  token("咳痰")->click();
+  CHECK(token("腹痛")->isEnabled());
+  token("腹痛")->click();
+  CHECK(hasToken("腹痛", "移除"));
+
+  CHECK(click(w, "清空"));
+  keywords->setPlainText("老咳，可能头疼，没发烧");
+  CHECK(click(w, "开始导诊") && results->rowCount() == 0);
+  CHECK(click(w, "开始导诊") && results->rowCount() == 2 && results->item(0, 0)->text() == "呼吸内科");
   CHECK(shot(w, "triage-result"));
+  audience->setCurrentText("儿童");
+  CHECK(results->item(0, 0)->text() == "儿科" && results->item(0, 2)->text() == "2");
+  CHECK(shot(w, "triage-child"));
+  audience->setCurrentText("成人");
+  CHECK(results->rowCount() == 1 && results->item(0, 0)->text() == "呼吸内科" && results->item(0, 2)->text() == "3");
+  CHECK(click(w, "开始导诊") && results->rowCount() == 1 && results->item(0, 1)->text() == "咳嗽 +3");
+  keywords->setPlainText("头疼");
+  CHECK(click(w, "提取症状") && click(w, "开始导诊"));
+  audience->setCurrentText("儿童");
+  CHECK(results->rowCount() == 1 && results->item(0, 0)->text() == "神经内科");
+  audience->setCurrentText("未选择");
   CHECK(click(w, "去预约该科室") && w.currentPage() == PAGE_BOOK);
   w.switchPage(PAGE_HOME);
   CHECK(click(w, "心血管内科"));
@@ -135,6 +188,14 @@ static int patientFlow(MainWindow& w) {
   });
   CHECK(click(w, "确认预约"));
   CHECK(viewed && h.bookings.size() == 1 && w.currentPage() == PAGE_MANAGE);
+  CHECK(!manageEmpty->isVisible());
+  state().jumpToBooking = true;
+  state().jumpDoctor = h.bookings[0].doctor;
+  state().jumpDay = h.bookings[0].day;
+  state().jumpSlot = h.bookings[0].slot;
+  w.switchPage(PAGE_BOOK);
+  CHECK(shot(w, "booking-conflict"));
+  CHECK(click(w, "查看冲突预约") && w.currentPage() == PAGE_MANAGE);
   const int doc = h.bookings[0].doctor;
   CHECK(shot(w, "my-ticket"));
   CHECK(click(w, "就诊路线") && w.currentPage() == PAGE_ROUTE && state().routeValid);
@@ -172,7 +233,7 @@ static int patientFlow(MainWindow& w) {
   CHECK(state().route.totalDistance == 20);
   w.switchPage(PAGE_HOME);
   CHECK(click(w, "签到候诊") && w.currentPage() == PAGE_QUEUE);
-  CHECK(click(w, "签到排队") && h.visits.checkedIn[0]);
+  CHECK(!queueEmpty->isVisible() && click(w, "签到排队") && h.visits.checkedIn[0]);
   CHECK(shot(w, "checked-in"));
   w.switchPage(PAGE_HOME);
   int patient = -1;
@@ -188,6 +249,8 @@ static int patientFlow(MainWindow& w) {
   CHECK(called && !called->isVisible());
   auto* notify = w.findChild<QPushButton*>("noticeButton");
   CHECK(notify && notify->text().contains("(2)"));
+  w.switchPage(PAGE_HOME);
+  CHECK(shot(w, "home-notice"));
   bool notices = false;
   QTimer::singleShot(60, &w, [&]() {
     for (auto* top : QApplication::topLevelWidgets()) {
@@ -204,8 +267,28 @@ static int patientFlow(MainWindow& w) {
       return;
     }
   });
-  notify->click();
+  CHECK(click(w, "查看预约变更"));
   CHECK(notices && h.visits.readThrough[state().patient] == 2 && notify->text() == "预约提醒");
+  CHECK(click(w, "签到候诊") && w.currentPage() == PAGE_QUEUE);
+  CHECK(!queueEmpty->isVisible());
+  CHECK(BookingOps::cancel(h, state().patient, h.bookings[1].ticket).result == BookingOps::OK);
+  poll();
+  CHECK(queueEmpty->isVisible() && click(w, "去预约") && w.currentPage() == PAGE_BOOK);
+  const int dept = h.doctors[doc].dept;
+  {
+    shared::Lock lock;
+    for (int i = 0; i < h.doctors.size(); ++i) {
+      if (h.doctors[i].dept != dept) continue;
+      for (int day = 0; day < kMaxDay; ++day)
+        for (int slot = 0; slot < 2; ++slot)
+          if (h.hasSchedule(i, day, slot)) h.slot(i, day, slot).stopped = true;
+    }
+    shared::bump();
+  }
+  state().jumpDept = dept;
+  w.switchPage(PAGE_BOOK);
+  CHECK(click(w, "查看其他科室") && w.currentPage() == PAGE_HOME);
+  CHECK(click(w, "心血管内科") && w.currentPage() == PAGE_BOOK);
   CHECK(Health::check(h).ok());
   return 0;
 }

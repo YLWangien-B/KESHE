@@ -64,7 +64,7 @@ class Triage {
   // 可排除指定科室，或把确有匹配的指定科室放在首位。原始得分始终保留。
   static TriageResult run(const Hospital& h, const int* picked, int pickCount,
                           int excludedDept = -1, int preferredDept = -1) {
-    TriageResult result;
+    TriageResult result{};
     const BipartiteGraph& g = h.symptomGraph;
 
     // 记下患者选了什么，界面显示「依据：胸闷 气短」时用得上

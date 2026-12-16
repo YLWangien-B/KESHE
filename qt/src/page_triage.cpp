@@ -114,7 +114,7 @@ TriagePage::TriagePage(QWidget* parent) : PageBase(parent) {
   auto* actions = new QHBoxLayout;
   auto* run = new QPushButton(QStringLiteral("开始导诊"), left);
   run->setObjectName(QStringLiteral("primary"));
-  auto* reset = new QPushButton(QStringLiteral("清空"), left);
+  auto* reset = new QPushButton(QStringLiteral("清空症状"), left);
   actions->addWidget(run, 1);
   actions->addWidget(reset);
   input->addLayout(actions);
