@@ -12,13 +12,68 @@ static int checks = 0;
 #define CHECK(expr) do { ++checks; if (!(expr)) { \
   std::printf("[FAIL] line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
 
+static int checkStructures() {
+  SeqList<int, 2> ids;
+  CHECK(ids.empty() && ids.push(10) == 0 && ids.push(20) == 1);
+  CHECK(ids.full() && ids.push(30) == -1 && !ids.removeAt(2));
+  CHECK(ids.removeAt(0) && ids.size() == 1 && ids[0] == 20);
+  RingQueue<int, 3> q;
+  int n = -1;
+  CHECK(!q.pop(n) && q.push(1) && q.push(2) && q.push(3) && !q.push(4));
+  CHECK(q.pop(n) && n == 1 && q.push(4));
+  CHECK(q.removeAt(1) && q.at(0) == 2 && q.at(1) == 4 && !q.removeAt(-1));
+  HashMap map;
+  CHECK(map.put("AB", 1) && map.put("BA", 2) && map.put("AB", 3));
+  CHECK(map.size() == 2 && map.get("AB", n) && n == 3 && map.get("BA", n) && n == 2);
+  CHECK(!map.put("123456789012345678901234", 4) && !map.get(nullptr, n));
+  ScheduleTable<7, 2> week;
+  CHECK(!week.assigned(-1, 1) && week.remaining(7, 0) == 0);
+  auto& cell = week.slot(1, 0);
+  cell = {};
+  cell.assigned = true;
+  cell.quota = 3;
+  cell.booked = 1;
+  CHECK(week.remaining(1, 0) == 2 && week.remaining(1, 1) == 0);
+  cell.stopped = true;
+  CHECK(week.remaining(1, 0) == 0);
+  WeightedGraph graph;
+  graph.init(4);
+  CHECK(graph.addEdge(0, 1, 3) && graph.addEdge(1, 2, 4) && graph.addEdge(0, 2, 9));
+  CHECK(!graph.addEdge(-1, 2, 4) && !graph.addEdge(0, 1, -1));
+  graph.floyd();
+  int path[4];
+  CHECK(graph.distance(0, 2) == 7 && !graph.reachable(0, 3));
+  CHECK(graph.buildPath(2, 0, path, 4) == 3 && path[1] == 1 && graph.buildPath(0, 2, path, 2) == 0);
+  BipartiteGraph bip;
+  bip.clear();
+  bip.setDepartmentCount(2);
+  CHECK(bip.addSymptom("A") == 0 && bip.addSymptom("A") == 0 && bip.addSymptom("B") == 1);
+  CHECK(bip.addEdge(0, 1, 2) && bip.addEdge(0, 1, 4) && !bip.addEdge(1, 1, 6));
+  CHECK(bip.edgeCount() == 1 && bip.adjacencyCount() == 2);
+  CHECK(bip.weightOf(0, 1) == 4 && bip.edgeWeight(bip.firstSymptomOf(1)) == 4);
+  struct Record { int score, id; };
+  Record ranked[2]{};
+  auto better = [](Record a, Record b) { return a.score > b.score; };
+  n = 0;
+  insertSorted(ranked, n, 0, Record{1, 1}, better);
+  CHECK(!n);
+  for (int i = 1; i <= 3; ++i) insertSorted(ranked, n, 2, Record{1, i}, better);
+  CHECK(n == 2 && ranked[0].id == 1 && ranked[1].id == 2);
+  insertSorted(ranked, n, 2, Record{5, 4}, better);
+  CHECK(n == 2 && ranked[0].id == 4 && ranked[1].id == 1);
+  std::printf("[PASS] %d structure and sorting checks\n", checks);
+  return 0;
+}
+
 int main() {
+  if (checkStructures()) return 1;
+  checks = 0;
   Hospital& h = db();
   auto load = [&]() { return Loader::loadAll(h, "_test/data") &&
       !Loader::errorCount() && !Loader::overflowCount(); };
   CHECK(load());
   CHECK(h.doctors.size() == 36 && h.depts.size() == 12 && h.patients.size() == 12);
-  CHECK(h.symptomGraph.edgeCount() == 64 && h.rooms.size() == 48);
+  CHECK(h.symptomGraph.edgeCount() == 32 && h.symptomGraph.adjacencyCount() == 64 && h.rooms.size() == 48);
   for (int i = 0; i < h.doctors.size(); ++i) {
     const auto& d = h.doctors[i];
     CHECK(h.isClinic(d.room) && h.rooms[d.room].dept == d.dept);

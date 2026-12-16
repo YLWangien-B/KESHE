@@ -30,6 +30,7 @@
 // -----------------------------------------------------------------------------
 template <typename T, typename Less>
 void insertSorted(T* a, int& n, int cap, const T& v, Less less) {
+  if (!a || cap <= 0 || n < 0 || n > cap) return;
   if (n < cap) {
     // 还有空位：从后往前扫，只要「v 应当排在前一个元素前面」，就把那个元素
     // 后移一格，直到遇到一个应当排在 v 前面的为止。

@@ -207,6 +207,10 @@ class Loader {
     if (!openFile("symptoms.txt")) return false;
     char line[256];
     while (nextLine(line, sizeof(line))) {
+      if (std::strlen(trimSpace(line)) >= kMaxSymptomName) {
+        warn("symptoms.txt", "症状名称过长：", line);
+        continue;
+      }
       if (h.symptomGraph.addSymptom(trimSpace(line)) < 0) {
         ++errors_;
         ++overflows_;

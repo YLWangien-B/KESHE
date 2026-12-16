@@ -40,9 +40,16 @@ TriagePage::TriagePage(QWidget* parent) : PageBase(parent) {
 
   auto* quick = new QHBoxLayout;
   keywords_ = new QLineEdit(leftBox);
-  keywords_->setPlaceholderText(QStringLiteral("用空格分隔，如 发热 咳嗽"));
+  keywords_->setObjectName(QStringLiteral("symptomKeywords"));
+  keywords_->setPlaceholderText(QStringLiteral("如 发热 咳嗽"));
   keywords_->setClearButtonEnabled(true);
   keywords_->setMaxLength(100);
+  connect(keywords_, &QLineEdit::textChanged, this, [this](const QString& text) {
+    if (!text.isEmpty() || !pickedLabel_) return;
+    int count = 0;
+    for (auto* box : symptomBoxes_) if (box->isChecked()) ++count;
+    pickedLabel_->setText(QStringLiteral("已选 %1 个症状（最多 %2 个）").arg(count).arg(kMaxPick));
+  });
   auto* match = new QPushButton(QStringLiteral("勾选"), leftBox);
   quick->addWidget(keywords_, 1);
   quick->addWidget(match);
@@ -80,7 +87,7 @@ TriagePage::TriagePage(QWidget* parent) : PageBase(parent) {
   setupReadOnlyTable(resultTable_, 0, 6,
                      {QStringLiteral("名次"), QStringLiteral("科室"), QStringLiteral("得分"),
                       QStringLiteral("命中症状"), QStringLiteral("位置"),
-                      QStringLiteral("该科室医生")},
+                      QStringLiteral("医生推荐（最多三位）")},
                      false);  // 最后一列不拉伸：6 列固定宽度加起来会超出可用宽度
   // 前五列按内容给固定宽度；最后一列吃掉剩余空间并允许换行显示多位医生
   resultTable_->setColumnWidth(0, 52);
@@ -235,6 +242,7 @@ void TriagePage::onRunTriage() {
     return;
   }
 
+  pickedLabel_->setText(QStringLiteral("已选 %1 个症状（最多 %2 个）").arg(n).arg(kMaxPick));
   lastResult_ = Triage::run(h, picked, n);
 
   // 命中的症状名列表，拼成一句话
@@ -254,11 +262,7 @@ void TriagePage::onRunTriage() {
     const int rankedCount = DoctorRank::rankQuality(h, it.dept, ranked, 8);
     QStringList docNames;
     for (int k = 0; k < rankedCount && k < 3; ++k) {
-      char rankText[64];
-      Rating::text(h.doctors[ranked[k]], rankText, sizeof(rankText));
-      docNames << QStringLiteral("%1（%2）")
-                      .arg(QString::fromUtf8(h.doctors[ranked[k]].name),
-                           QString::fromUtf8(rankText));
+      docNames << QString::fromUtf8(h.doctors[ranked[k]].name);
     }
 
     if (docNames.isEmpty()) docNames << QStringLiteral("（暂无出诊医生）");

@@ -85,10 +85,8 @@ static int patientFlow(MainWindow& w) {
   CHECK(click(w, "重置") && doctors->rowCount() == h.doctors.size());
   w.switchPage(PAGE_HOME);
   CHECK(click(w, "按症状导诊"));
-  QLineEdit* keywords = nullptr;
-  for (auto* edit : w.findChildren<QLineEdit*>())
-    if (edit->isVisible() && edit->placeholderText().contains("空格")) keywords = edit;
-  CHECK(keywords);
+  auto* keywords = w.findChild<QLineEdit*>("symptomKeywords");
+  CHECK(keywords && keywords->isVisible());
   keywords->setText("发热 咳嗽、发热 未收录");
   CHECK(click(w, "勾选"));
   CHECK(keywords->text() == "未收录");
@@ -98,6 +96,10 @@ static int patientFlow(MainWindow& w) {
     if (box->isVisible() && box->isChecked()) ++picked;
   CHECK(picked == 2);
   CHECK(click(w, "开始导诊"));
+  bool cleanHint = true;
+  for (auto* label : w.findChildren<QLabel*>())
+    if (label->isVisible() && label->text().contains("个词未勾选")) cleanHint = false;
+  CHECK(cleanHint);
   CHECK(shot(w, "triage-result"));
   CHECK(click(w, "去预约该科室") && w.currentPage() == PAGE_BOOK);
   w.switchPage(PAGE_HOME);

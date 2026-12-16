@@ -140,6 +140,7 @@ class HashMap {
 
   // 插入或覆盖；成功返回 true，结点池满返回 false
   bool put(const char* key, int value) {
+    if (!key || std::strlen(key) >= kHashKeyLen) return false;
     const int b = bucket(key);
     for (int i = head_[b]; i != -1; i = node_[i].next) {
       if (std::strcmp(node_[i].key, key) == 0) {
@@ -157,6 +158,7 @@ class HashMap {
 
   // 查找；命中返回 true 并通过 out 传出下标
   bool get(const char* key, int& out) const {
+    if (!key || std::strlen(key) >= kHashKeyLen) return false;
     for (int i = head_[bucket(key)]; i != -1; i = node_[i].next) {
       if (std::strcmp(node_[i].key, key) == 0) {
         out = node_[i].value;
@@ -257,6 +259,7 @@ class WeightedGraph {
   // 设定顶点个数并清空所有边，权值先全部置为不可达
   void init(int nodeCount) {
     n_ = (nodeCount < 0) ? 0 : (nodeCount > kMaxNodes ? kMaxNodes : nodeCount);
+    std::memset(next_, -1, sizeof(next_));
     for (int i = 0; i < kMaxNodes; ++i)
       for (int j = 0; j < kMaxNodes; ++j) dist_[i][j] = (i == j) ? 0 : kInf;
   }
@@ -298,7 +301,7 @@ class WeightedGraph {
 
   // 还原 u 到 v 的路线，把途经顶点依次写入 path，返回顶点个数
   int buildPath(int u, int v, int* path, int cap) const {
-    if (!reachable(u, v) || cap <= 0) return 0;
+    if (!path || !reachable(u, v) || cap <= 0) return 0;
     int n = 0;
     int cur = u;
     while (cur != -1 && n < cap) {
@@ -363,6 +366,7 @@ class BipartiteGraph {
 
   // 新增症状顶点；名字已存在时返回原有顶点号，保证顶点不重复
   int addSymptom(const char* name) {
+    if (!name || !*name || std::strlen(name) >= kMaxSymptomName) return -1;
     const int exist = findSymptom(name);
     if (exist >= 0) return exist;
     if (symptomCount_ >= kMaxSymptoms) return -1;
@@ -388,7 +392,8 @@ class BipartiteGraph {
 
 
   // ------------------------------ 边 ------------------------------
-  int edgeCount() const { return edgeCount_; }
+  int edgeCount() const { return edgeCount_ / 2; }  // 无向关联数
+  int adjacencyCount() const { return edgeCount_; } // 邻接表中每条关联存两个结点
 
   // 加一条边（症状顶点 —— 科室顶点），权重 1..kMaxWeight。
   // 同一对顶点重复加边时取较大权重，不重复占边集。
