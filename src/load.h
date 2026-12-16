@@ -31,6 +31,14 @@ class Loader {
     if (!loadSymptoms() || !loadDepts() || !loadDoctors() || !loadSchedules() || !loadPatients() || !loadLayout()) {
       return false;
     }
+    repairSampleRooms(h);
+    for (int i = 0; i < h.doctors.size(); ++i) {
+      Doctor& d = h.doctors[i];
+      if (d.room >= 0 && !h.isClinic(d.room)) {
+        warn("doctors.txt", "公共设施不能作为诊室：", d.code);
+        d.room = -1;
+      }
+    }
     // 科室顶点数已经在 loadDepts 里设定过了，这里绝不能再调一次
     // setDepartmentCount —— 那个函数会清空全部科室的邻接链头，
     // 把刚建好的边全丢掉（表现是「从症状查得到科室，从科室查不到症状」）。
@@ -38,6 +46,33 @@ class Loader {
     // 全部房间与边就位后，用 Floyd 算法一次算出任意两点之间的最短路线
     h.road.floyd();
     return true;
+  }
+
+  // 早期样例把每层第二个科室的第三名医生分配到 07 楼梯口。
+  // 只识别这四组原始编号和备用室，保留用户另行安排的诊室、预约和排班。
+  static int repairSampleRooms(Hospital& h) {
+    struct Fix { const char *doctor, *dept, *stairs, *clinic, *floor; };
+    const Fix known[] = {
+        {"D6", "K02", "RA107", "RA108", "门诊楼1层"},
+        {"D15", "K05", "RA207", "RA208", "门诊楼2层"},
+        {"D24", "K08", "RB107", "RB108", "内科楼1层"},
+        {"D33", "K11", "RB207", "RB208", "内科楼2层"}};
+    int changes = 0;
+    for (const auto& f : known) {
+      const int index = h.findDoctor(f.doctor), dept = h.findDept(f.dept);
+      const int old = h.findRoom(f.stairs), next = h.findRoom(f.clinic);
+      if (index < 0 || dept < 0 || old < 0 || next < 0 || h.doctors[index].dept != dept ||
+          h.doctors[index].room != old || !std::strstr(h.rooms[old].name, "楼梯口")) continue;
+      auto& room = h.rooms[next];
+      if (room.dept == -1 && std::strstr(room.name, "8诊室(备用)")) {
+        room.dept = dept;
+        std::snprintf(room.name, sizeof(room.name), "%s%s诊室", f.floor, h.depts[dept].name);
+      }
+      if (room.dept != dept) continue;
+      h.doctors[index].room = next;
+      ++changes;
+    }
+    return changes;
   }
 
   // 用同一份 layout.txt 构建独立路网，只允许在电梯口之间跨楼层。

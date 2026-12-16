@@ -957,7 +957,7 @@ inline const char* resultText(int r) {
     case REG_FULL: return "记录数已达容量上限，请先在 model.h 里调大容量后重新编译";
     case REG_EMPTY: return "编号、姓名等必填项不能为空";
     case REG_BAD_DEPT: return "科室不存在";
-    case REG_BAD_ROOM: return "房间不存在";
+    case REG_BAD_ROOM: return "请选择本科室诊室或备用诊室";
     case REG_BAD_FIELD: return "编号不能含空格或以 # 开头，字段中不能出现 |、换行或制表符";
     case REG_TOO_LONG: return "请缩短输入（UTF-8 字节上限：编号 7，姓名和电话 15，擅长领域 47）";
     case REG_IO: return "未能保存登记，请检查人员文件是否存在、可写且磁盘有可用空间";
@@ -1050,7 +1050,7 @@ inline int addDoctor(Hospital& h, const char* dataDir, const char* code, const c
   int room = -1;
   if (roomCode != nullptr && roomCode[0] != '\0') {
     room = h.findRoom(roomCode);
-    if (room < 0) return REG_BAD_ROOM;
+    if (!h.isClinic(room) || (h.rooms[room].dept >= 0 && h.rooms[room].dept != dept)) return REG_BAD_ROOM;
   }
 
   Doctor d{};

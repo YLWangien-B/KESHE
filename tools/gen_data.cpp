@@ -10,7 +10,7 @@
  *    doctors.txt    36 名医生（12 科室 × 3 人）
  *    schedules.txt  一周排班（36 名医生 × 7 天 × 2 个时段）
  *    patients.txt   12 名示例患者
- *    layout.txt     2 栋楼 × 2 层 × 9 个房间的路网
+ *    layout.txt     2 栋楼 × 2 层 × 12 个节点的路网
  *
  *  用法：gen_data.exe <输出目录>
  * ========================================================================== */
@@ -58,23 +58,23 @@ const DeptSpec kDepts[] = {
 constexpr int kDeptCount = sizeof(kDepts) / sizeof(kDepts[0]);
 
 // ------------------------------- 就诊楼拓扑 -------------------------------
-// 简化模型：2 栋楼 × 2 层 = 4 个楼层，每层 10 个房间。楼层号 0..3 依次是
+// 简化模型：2 栋楼 × 2 层 = 4 个楼层，每层 12 个节点。楼层号 0..3 依次是
 // 门诊楼1层、门诊楼2层、内科楼1层、内科楼2层。
 //   房间 0       电梯口   —— 同一部电梯在各层的出入口互相连通
 //   房间 1..6    六个诊室 —— 沿走廊一字排开，相邻诊室相连
 //   房间 7       楼梯口   —— 同一道楼梯在相邻层的出入口相连
-//   房间 8..11   四个预留诊室
+//   房间 8..11   四个诊室，4 号房间备用
 // 每层的路网节点号 = 楼层号 * 20 + 房间号，节点号与「楼层-房间」一一对应。
 constexpr int kRoomsPerFloor = 12;
 constexpr int kFloorCount = 4;
 constexpr int kNodePerFloor = 20;  // 每层占 20 个节点号，留出余量
 
-// 科室在楼层上的分布：每个科室占同一层的连续 3 个诊室，对应 3 名医生。
+// 科室在楼层上的分布：每个科室占同一层的3 个诊室，对应 3 名医生。
 // 这样一个科室集中在一处，「导诊推荐科室 -> 查它的房间 -> 查路线」才连得起来。
 struct DeptPlacement {
   int dept;       // 科室下标
   int floor;      // 楼层号 0..3
-  int firstRoom;  // 本层起始诊室号（取 1 / 4 / 7 三组）
+  int firstRoom;  // 本层起始诊室号（取 1 / 5 / 9 三组）
 };
 
 const DeptPlacement kPlacements[] = {
@@ -116,11 +116,19 @@ void closeFile() {
 // 楼层号 + 房间号 -> 该房间的路网节点号
 int nodeOf(int floor, int room) { return floor * kNodePerFloor + room; }
 
+// 医生和诊室共用同一分配函数，跳过每层的 7 号楼梯口。
+int clinicNumber(const DeptPlacement& p, int offset) {
+  const int n = p.firstRoom + offset;
+  return n == 7 ? 8 : n;
+}
+
 // 查某个 (楼层, 房间号) 属于哪个科室；属于公共设施则返回 -1
 int deptOfRoom(int floor, int room) {
   for (int i = 0; i < kPlacementCount; ++i) {
     const DeptPlacement& p = kPlacements[i];
-    if (p.floor == floor && room >= p.firstRoom && room < p.firstRoom + 3) return p.dept;
+    if (p.floor != floor) continue;
+    for (int k = 0; k < 3; ++k)
+      if (clinicNumber(p, k) == room) return p.dept;
   }
   return -1;
 }
@@ -152,7 +160,7 @@ void genDoctors(const char* dir) {
   for (int p = 0; p < kPlacementCount; ++p) {
     const DeptPlacement& pl = kPlacements[p];
     for (int k = 0; k < 3; ++k) {  // 每个科室 3 名医生
-      const int room = pl.firstRoom + k;
+      const int room = clinicNumber(pl, k);
       char code[8], roomCode[10], name[16];
       std::snprintf(code, sizeof(code), "D%d", no + 1);
       std::snprintf(roomCode, sizeof(roomCode), "R%s%d%02d", kFloorLetter[pl.floor], kFloorLevel[pl.floor], room);
@@ -203,11 +211,7 @@ void genLayout(const char* dir) {
   for (int fl = 0; fl < kFloorCount; ++fl) {
     for (int r = 0; r < kRoomsPerFloor; ++r) {
       char code[10], name[64], deptCode[8];  // 名称最长约 34 字节，留足余量避免截断汉字
-      // 房间 0（电梯口）与房间 7（楼梯口）是公共设施，科室字段一律写 '-'。
-      // 这一条必须在这里定，不能让 deptOfRoom 说了算：诊室是按「连续 3 间」
-      // 划给科室的，而楼梯口正好落在某个科室的第 3 间上（如 3 层房间 7 落在
-      // 儿科占用的房间 5~7 里），照抄就会生成「楼梯口属于某科室」这种数据。
-      const int dept = (r == 0 || r == 7) ? -1 : deptOfRoom(fl, r);
+      const int dept = deptOfRoom(fl, r);
       if (dept >= 0)
         std::snprintf(deptCode, sizeof(deptCode), "%s", kDepts[dept].code);
       else
@@ -248,7 +252,7 @@ void genLayout(const char* dir) {
         if (r > 1) { nb[nbCount] = nodeOf(fl, r - 1); w[nbCount++] = 10; }
         else { nb[nbCount] = nodeOf(fl, 0); w[nbCount++] = 10; }
         if (r < 6) { nb[nbCount] = nodeOf(fl, r + 1); w[nbCount++] = 10; }
-        else { nb[nbCount] = nodeOf(fl, 7); w[nbCount++] = 10; }
+        else if (r != 8) { nb[nbCount] = nodeOf(fl, 7); w[nbCount++] = 10; }
       }
 
       std::fprintf(gOut, "%s|%s|%d|%s|%d|", code, name, fl, deptCode, nodeOf(fl, r));

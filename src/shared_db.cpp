@@ -193,6 +193,12 @@ bool open(const char* dataDir) {
 
   // ---- 判断要不要初始化 ----
   if (headerUsable(g_block)) {
+    const int fixed = Loader::repairSampleRooms(g_block->hospital);
+    if (fixed) {
+      logOp(OP_REPAIR, -1, -1, fixed);
+      bump();
+      std::printf("[共享] 已纠正 %d 个旧样例诊室分配。\n", fixed);
+    }
     std::printf("[共享] 复用已有的共享数据（写操作计数 %u）\n", g_block->header.generation);
   } else {
     std::printf("[共享] 首次初始化共享数据区：%s\n", path);

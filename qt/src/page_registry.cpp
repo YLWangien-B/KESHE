@@ -208,9 +208,15 @@ void RegistryPage::onAddDoctor() {
   skillEdit->setPlaceholderText(QStringLiteral("如 心律失常"));
 
   auto* roomCombo = new QComboBox(&dlg);
-  roomCombo->addItem(QStringLiteral("（暂不安排）"), -1);
-  for (int i = 0; i < h.rooms.size(); ++i)
-    roomCombo->addItem(roomLabel(h, i), i);
+  auto refreshRooms = [roomCombo, &h](int dept) {
+    roomCombo->clear();
+    roomCombo->addItem(QStringLiteral("（暂不安排）"), -1);
+    for (int i = 0; i < h.rooms.size(); ++i)
+      if (h.isClinic(i) && (h.rooms[i].dept < 0 || h.rooms[i].dept == dept))
+        roomCombo->addItem(roomLabel(h, i), i);
+  };
+  connect(deptCombo, &QComboBox::currentIndexChanged, &dlg, refreshRooms);
+  refreshRooms(deptCombo->currentIndex());
 
   form->addRow(QStringLiteral("编号："), codeEdit);
   form->addRow(QStringLiteral("姓名："), nameEdit);

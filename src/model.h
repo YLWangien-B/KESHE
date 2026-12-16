@@ -240,6 +240,12 @@ class Hospital {
     return -1;
   }
 
+  bool isClinic(int index) const {
+    if (index < 0 || index >= rooms.size()) return false;
+    const auto& r = rooms[index];
+    return r.dept >= 0 || std::strstr(r.name, "诊室") != nullptr;
+  }
+
   // 某科室的房间（一个科室通常占同一层的若干连续诊室）
   int roomsOfDept(int deptIdx, int* out, int cap) const {
     int n = 0;

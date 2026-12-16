@@ -19,6 +19,15 @@ int main() {
   CHECK(load());
   CHECK(h.doctors.size() == 36 && h.depts.size() == 12 && h.patients.size() == 12);
   CHECK(h.symptomGraph.edgeCount() == 64 && h.rooms.size() == 48);
+  for (int i = 0; i < h.doctors.size(); ++i) {
+    const auto& d = h.doctors[i];
+    CHECK(h.isClinic(d.room) && h.rooms[d.room].dept == d.dept);
+  }
+  CHECK(!h.isClinic(h.findRoom("RA100")) && !h.isClinic(h.findRoom("RA107")));
+  CHECK(Registry::addDoctor(h, "", "D37", "测试", h.depts[0].name, "主治医师", "", "RA107") == Registry::REG_BAD_ROOM);
+  h.doctors[h.findDoctor("D6")].room = h.findRoom("RA107");
+  CHECK(Loader::repairSampleRooms(h) == 1 && Loader::repairSampleRooms(h) == 0);
+  CHECK(h.doctors[h.findDoctor("D6")].room == h.findRoom("RA108"));
   const int a = h.findPatient("P1"), b = h.findPatient("P2");
   const int x = h.findDoctor("D1"), y = h.findDoctor("D3");
   CHECK(a >= 0 && b >= 0 && x >= 0 && y >= 0);
