@@ -47,7 +47,7 @@ namespace shared {
 // 共享区文件头的魔数与布局版本。两端编译产物不一致时靠它们立刻发现，
 // 而不是把内存按错误的布局解释成垃圾数据。
 constexpr uint32_t kMagic = 0x44505348u;  // 'H' 'S' 'P' 'D'（小端）
-constexpr uint32_t kLayoutVersion = 6u;  // 追加日期覆盖、凭证版本和签到关联
+constexpr uint32_t kLayoutVersion = 7u;  // 支持停诊待改约状态，同第 6 版二进制布局
 
 struct Header {
   uint32_t magic;           // 必须等于 kMagic
@@ -75,7 +75,7 @@ enum OpKind {
   OP_RATE = 9,     // 患者评价
   OP_RESUME = 10,  // 恢复出诊
   OP_REPAIR = 11,  // 一致性修复
-  OP_RESCHEDULE = 12,   // 停诊后自动改约
+  OP_RESCHEDULE = 12,   // 停诊改约
   OP_ADD_PATIENT = 13,  // 登记新患者
   OP_ADD_DOCTOR = 14,   // 登记新医生
   OP_RELOAD = 18,       // 重载文本，之前的下标不再对应当前人员表

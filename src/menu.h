@@ -306,8 +306,8 @@ inline void doManageBooking() {
     cell(h.depts[h.doctors[b.doctor].dept].name, 16);
     cell(h.doctors[b.doctor].name, 10);
     cell(time, 10);
-    const char* names[] = {"已预约", "已完成", "已取消", "因停诊取消", "因停诊改约", "已主动改约"};
-    std::printf("%s\n", b.status >= BOOKED && b.status <= MOVED_BY_PATIENT ? names[b.status] : "未知");
+    const char* names[] = {"已预约", "已完成", "已取消", "因停诊取消", "因停诊改约", "已主动改约", "停诊待改约"};
+    std::printf("%s\n", b.status >= BOOKED && b.status <= STOPPED_PENDING ? names[b.status] : "未知");
     ++count;
   }
   if (count == 0) {

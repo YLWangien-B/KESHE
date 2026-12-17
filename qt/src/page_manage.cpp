@@ -4,11 +4,14 @@
 #include "page_manage.h"
 
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
@@ -179,6 +182,7 @@ void ManagePage::fillTable() {
       case STOPPED_CANCEL: status = QStringLiteral("因停诊取消"); break;
       case MOVED_BY_PATIENT: status = QStringLiteral("已主动改约"); break;
       case RESCHEDULED: status = QStringLiteral("因停诊改约"); break;
+      case STOPPED_PENDING: status = QStringLiteral("停诊待改约"); break;
       default: status = QStringLiteral("未知"); break;
     }
     const int left = !past && h.hasSchedule(b.doctor, b.day, b.slot)
@@ -232,6 +236,7 @@ void ManagePage::fillTable() {
 
 void ManagePage::onTableSelectionChanged() {
   moveBtn_->setEnabled(false);
+  moveBtn_->setText(QStringLiteral("改约"));
   checkInBtn_->setEnabled(false);
   routeBtn_->setEnabled(false);
   const int row = table_->currentRow();
@@ -254,6 +259,10 @@ void ManagePage::onTableSelectionChanged() {
     checkInBtn_->setText(db().visits.checkedIn[index] ? QStringLiteral("查看候诊") : QStringLiteral("前往签到"));
     routeBtn_->setEnabled(db().doctors[b.doctor].room >= 0);
   }
+  if (isPatient() && status && status->text() == QStringLiteral("停诊待改约")) {
+    moveBtn_->setText(QStringLiteral("处理停诊"));
+    moveBtn_->setEnabled(true);
+  }
   // 只有「已完成」且还没评过的才能评价
   QTableWidgetItem* rateItem = table_->item(row, 6);
   rateBtn_->setEnabled(isPatient() && status && status->text() == QStringLiteral("已完成") && rateItem &&
@@ -267,6 +276,7 @@ void ManagePage::onMove() {
   auto& h = db();
   if (index < 0 || index >= h.bookings.size()) return;
   const Booking b = h.bookings[index];
+  if (b.status == STOPPED_PENDING) { openStoppedBooking(index); return; }
   if (b.patient != state().patient || b.status != BOOKED) { refreshPage(); return; }
   const int dept = h.doctors[b.doctor].dept;
   BookingOps::Choice options[kMaxDoctor * ClinicCalendar::kDays * ClinicCalendar::kSlots];
@@ -300,6 +310,91 @@ void ManagePage::onMove() {
     QMessageBox::warning(this, QStringLiteral("未完成改约"), QString::fromUtf8(BookingOps::errorText(result.result)));
   }
   refreshPage();
+}
+
+void ManagePage::openStoppedBooking(int index) {
+  if (!isPatient() || !state().loggedIn) return;
+  auto& h = db();
+  const int patient = state().patient;
+  QString original;
+  QStringList sameTime, sameDoctor;
+  StopClinic::Options options;
+  bool tableFull = false;
+  {
+    shared::Lock lock;
+    if (index < 0 || index >= h.bookings.size()) return;
+    const auto& b = h.bookings[index];
+    if (b.patient != patient || b.status != STOPPED_PENDING) return;
+    original = QStringLiteral("原预约 %1 · %2 · %3")
+        .arg(QString::fromUtf8(b.ticket), doctorLabel(h, b.doctor), timeText(b.day, b.slot));
+    options = StopClinic::choices(h, b);
+    tableFull = h.bookings.full();
+    const auto label = [&](const BookingOps::Choice& c) {
+      return QStringLiteral("%1 · %2 · %3 · 余 %4 号")
+          .arg(timeText(c.day, c.slot), doctorLabel(h, c.doctor), roomLabel(h, h.doctors[c.doctor].room))
+          .arg(h.remaining(c.doctor, c.day, c.slot));
+    };
+    for (int i = 0; i < options.sameTimeCount; ++i) sameTime << label(options.sameTime[i]);
+    for (int i = 0; i < options.sameDoctorCount; ++i) sameDoctor << label(options.sameDoctor[i]);
+  }
+
+  QDialog dialog(this);
+  dialog.setWindowTitle(QStringLiteral("停诊改约"));
+  dialog.setObjectName(QStringLiteral("stopRebooking"));
+  dialog.resize(590, 260);
+  auto* layout = new QVBoxLayout(&dialog);
+  layout->addWidget(makePageTitle(QStringLiteral("选择新的就诊安排")));
+  layout->addWidget(makeHint(original));
+  auto* byTime = new QRadioButton(QStringLiteral("同一时间换同科医生"), &dialog);
+  byTime->setObjectName(QStringLiteral("stopSameTime"));
+  byTime->setEnabled(!sameTime.isEmpty());
+  if (sameTime.isEmpty()) byTime->setText(byTime->text() + QStringLiteral("（暂无号源）"));
+  layout->addWidget(byTime);
+  auto* byDoctor = new QRadioButton(QStringLiteral("原医生的其他时间"), &dialog);
+  byDoctor->setObjectName(QStringLiteral("stopSameDoctor"));
+  byDoctor->setEnabled(!sameDoctor.isEmpty());
+  if (sameDoctor.isEmpty()) byDoctor->setText(byDoctor->text() + QStringLiteral("（暂无号源）"));
+  layout->addWidget(byDoctor);
+  auto* slots = new QComboBox(&dialog);
+  slots->setObjectName(QStringLiteral("stopChoices"));
+  slots->setAccessibleName(QStringLiteral("改约号源"));
+  layout->addWidget(slots);
+  layout->addWidget(makeHint(tableFull ? QStringLiteral("预约记录已达容量上限，请联系服务台。") :
+      QStringLiteral("原凭证已失效。确认后生成新凭证，按新安排到院签到。")));
+  auto* actions = new QDialogButtonBox(&dialog);
+  auto* later = actions->addButton(QStringLiteral("稍后处理"), QDialogButtonBox::RejectRole);
+  auto* confirm = actions->addButton(QStringLiteral("确认改约"), QDialogButtonBox::AcceptRole);
+  confirm->setObjectName(QStringLiteral("primary"));
+  confirm->setAutoDefault(false);
+  later->setDefault(true);
+  layout->addWidget(actions);
+
+  const auto showChoices = [&] {
+    slots->clear();
+    slots->addItems(byTime->isChecked() ? sameTime : sameDoctor);
+    slots->setEnabled(slots->count() > 0);
+    confirm->setEnabled(slots->count() > 0);
+  };
+  if (!sameTime.isEmpty()) byTime->setChecked(true);
+  else if (!sameDoctor.isEmpty()) byDoctor->setChecked(true);
+  showChoices();
+  connect(byTime, &QRadioButton::toggled, &dialog, showChoices);
+  connect(actions, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+  connect(actions, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  if (dialog.exec() != QDialog::Accepted || slots->currentIndex() < 0) return;
+
+  const auto& choice = byTime->isChecked() ? options.sameTime[slots->currentIndex()] :
+      options.sameDoctor[slots->currentIndex()];
+  const auto result = StopClinic::confirm(h, patient, index, choice);
+  if (result.result == BookingOps::OK) {
+    state().jumpBooking = result.index;
+    refreshPage();
+    QMessageBox::information(this, QStringLiteral("改约成功"),
+        QStringLiteral("新凭证 %1\n%2").arg(QString::fromUtf8(result.booking.ticket), slots->currentText()));
+  } else {
+    refreshPage();
+    QMessageBox::warning(this, QStringLiteral("未完成改约"), QString::fromUtf8(BookingOps::errorText(result.result)));
+  }
 }
 
 void ManagePage::onCancelClicked() {

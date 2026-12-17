@@ -696,6 +696,7 @@ void MainWindow::updateStatusSummary() {
 
 namespace {
 QString changeTitle(const BookingNotice& n) {
+  if (n.newIndex == BookingNotice::awaitingChoice) return QStringLiteral("停诊待改约");
   if (n.newIndex < 0) return QStringLiteral("停诊取消");
   return n.oldIndex == n.newIndex ? QStringLiteral("医生换班") : QStringLiteral("停诊改约");
 }
@@ -731,7 +732,9 @@ void MainWindow::updateNotices() {
       if (h.bookings[n.oldIndex].patient != patient) continue;
       if (++unread == 1) {
         latest = changeTitle(n) + QStringLiteral("    ");
-        if (n.newIndex < 0)
+        if (n.newIndex == BookingNotice::awaitingChoice)
+          latest += QStringLiteral("%1 请确认新的就诊安排").arg(QString::fromUtf8(h.bookings[n.oldIndex].ticket));
+        else if (n.newIndex < 0)
           latest += QStringLiteral("%1 未能自动改约，请重新预约").arg(QString::fromUtf8(h.bookings[n.oldIndex].ticket));
         else
           latest += visitText(h, n.newIndex, n.toDoctor);
@@ -762,7 +765,7 @@ void MainWindow::showNotices() {
   struct Item {
     QString title, detail;
     int target, dept;
-    bool unread;
+    bool unread, awaitingChoice;
   };
   QVector<Item> items;
   unsigned through = 0;
@@ -781,7 +784,11 @@ void MainWindow::showNotices() {
           .arg(unread ? QStringLiteral("未读") : QStringLiteral("已读"), changeTitle(n),
                QString::fromUtf8(old.ticket), timeText(old.day, old.slot));
       QString detail = QStringLiteral("原预约    ") + visitText(h, n.oldIndex, n.fromDoctor);
-      if (n.newIndex < 0) {
+      const bool awaiting = n.newIndex == BookingNotice::awaitingChoice;
+      if (awaiting) {
+        detail += QStringLiteral("\n\n原班次停诊，凭证已失效。请选择同一时间的其他同科医生，或原医生的其他时间。");
+        if (n.wasWaiting) detail += QStringLiteral(" 原签到已撤销。");
+      } else if (n.newIndex < 0) {
         detail += QStringLiteral("\n\n原凭证已取消，未能自动改约。请在原科室重新选择时段。");
       } else {
         detail += QStringLiteral("\n\n变更后    ") + visitText(h, n.newIndex, n.toDoctor);
@@ -792,7 +799,7 @@ void MainWindow::showNotices() {
         if (next.status != BOOKED || next.doctor != n.toDoctor)
           detail += QStringLiteral("\n该记录后来又有变化，当前状态请查看「我的预约」。");
       }
-      items.append({title, detail, n.newIndex, h.doctors[n.fromDoctor].dept, unread});
+      items.append({title, detail, awaiting ? n.oldIndex : n.newIndex, h.doctors[n.fromDoctor].dept, unread, awaiting});
     }
   }
   QDialog dialog(this);
@@ -841,7 +848,9 @@ void MainWindow::showNotices() {
   connect(list, &QListWidget::currentRowChanged, &dialog, [&](int row) {
     if (row < 0 || row >= items.size()) return;
     detail->setText(items[row].detail);
-    open->setText(items[row].target < 0 ? QStringLiteral("重新预约") : QStringLiteral("查看我的预约"));
+    const auto& item = items[row];
+    open->setText(item.awaitingChoice ? QStringLiteral("选择改约方案") :
+        item.target < 0 ? QStringLiteral("重新预约") : QStringLiteral("查看我的预约"));
   });
   connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
   connect(seen, &QPushButton::clicked, &dialog, [&]() {
@@ -859,6 +868,7 @@ void MainWindow::showNotices() {
     } else {
       state().jumpBooking = selected.target;
       switchPage(PAGE_MANAGE);
+      if (selected.awaitingChoice) static_cast<ManagePage*>(pages_[PAGE_MANAGE])->openStoppedBooking(selected.target);
     }
   });
   if (!items.isEmpty()) list->setCurrentRow(0);

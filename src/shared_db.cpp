@@ -139,7 +139,6 @@ void migrateAppointments(Hospital& h, bool hadVisitState) {
 
 // 原文件仅在新布局已完整落盘后替换。旧进程仍打开文件时，系统会拒绝替换。
 bool upgradeFile(const char* path, const Header& saved) {
-  const bool hadVisitState = saved.layoutVersion == 5;
   const auto hospitalSize = static_cast<DWORD>(saved.sizeofHospital);
   auto converted = std::make_unique<Block>();
   converted->header = saved;
@@ -149,7 +148,7 @@ bool upgradeFile(const char* path, const Header& saved) {
   };
   if (!read(&converted->hospital, hospitalSize) ||
       !read(converted->ops, sizeof(Block::ops)) || !read(converted->peers, sizeof(Block::peers))) return false;
-  migrateAppointments(converted->hospital, hadVisitState);
+  if (saved.layoutVersion < 6) migrateAppointments(converted->hospital, saved.layoutVersion == 5);
   converted->header.layoutVersion = kLayoutVersion;
   converted->header.sizeofHospital = sizeof(Hospital);
   ++converted->header.generation;
@@ -240,7 +239,8 @@ bool open(const char* dataDir) {
     const bool known = saved.magic == kMagic && saved.initialized == 1;
     const bool old = known &&
         ((saved.layoutVersion == 4 && saved.sizeofHospital == oldHospital4) ||
-         (saved.layoutVersion == 5 && saved.sizeofHospital == oldHospital5)) &&
+         (saved.layoutVersion == 5 && saved.sizeofHospital == oldHospital5) ||
+         (saved.layoutVersion == 6 && saved.sizeofHospital == sizeof(Hospital))) &&
         have.QuadPart == static_cast<LONGLONG>(sizeof(Header) + saved.sizeofHospital + tail);
     if (old) {
       if (!upgradeFile(path, saved)) {
@@ -528,7 +528,7 @@ const char* opName(int op) {
     case OP_RATE: return "评价";
     case OP_RESUME: return "恢复出诊";
     case OP_REPAIR: return "一致性修复";
-    case OP_RESCHEDULE: return "停诊自动改约";
+    case OP_RESCHEDULE: return "停诊改约";
     case OP_ADD_PATIENT: return "登记患者";
     case OP_ADD_DOCTOR: return "登记医生";
     case OP_SHIFT: return "换班";

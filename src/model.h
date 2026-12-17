@@ -81,7 +81,8 @@ struct Patient {
 //   FINISHED        已完成（管理端点「就诊完成」时置上）—— 只有这种状态才能评价
 //   CANCELLED       患者自己取消的
 //   STOPPED_CANCEL  因医生停诊被取消，且没找到可改约的时段（需患者自己重约）
-//   RESCHEDULED     因医生停诊被系统自动改约（另有一条新记录带着新时段）
+//   RESCHEDULED     停诊改约已完成，新号源另有一张凭证
+//   STOPPED_PENDING 原预约因停诊失效，等患者确认替代号源
 enum BookStatus {
   BOOKED = 0,
   FINISHED = 1,
@@ -89,6 +90,7 @@ enum BookStatus {
   STOPPED_CANCEL = 3,
   RESCHEDULED = 4,
   MOVED_BY_PATIENT = 5,  // 患者主动改约，原凭证留档
+  STOPPED_PENDING = 6,
 };
 
 struct Booking {
@@ -112,8 +114,9 @@ struct Waiting {
 };
 
 // 预约记录只追加、不删除。保留变更时的医生，连续换班也能还原当时的通知。
-// 新旧下标相同代表换班，newIndex 为 -1 代表停诊后未能改约。
+// 新旧下标相同代表换班。-1 是旧版停诊取消，-2 表示等待患者选择。
 struct BookingNotice {
+  static constexpr int awaitingChoice = -2;
   unsigned seq;
   int oldIndex, newIndex;
   int fromDoctor, toDoctor;

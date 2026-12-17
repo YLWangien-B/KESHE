@@ -156,6 +156,11 @@ void HomePage::refreshVisit() {
   const auto visit = nextVisit(h, patient);
   activeBooking_ = visit.booking;
   const Waiting* waiting = visit.waiting;
+  int pendingStop = -1;
+  for (int i = h.bookings.size() - 1; i >= 0; --i) {
+    const auto& b = h.bookings[i];
+    if (b.patient == patient && b.status == STOPPED_PENDING) { pendingStop = i; break; }
+  }
   int pendingRating = -1;
   if (activeBooking_ < 0) {
     for (int i = h.bookings.size() - 1; i >= 0; --i) {
@@ -177,8 +182,15 @@ void HomePage::refreshVisit() {
   };
   if (readNotices_) {
     action(QStringLiteral("有 %1 条预约变更待查看").arg(unread),
-           QStringLiteral("先核对凭证、时间和诊室，再按更新后的安排就诊。"),
+           pendingStop >= 0 ? QStringLiteral("有停诊预约等待你选择新的就诊安排。") :
+               QStringLiteral("先核对凭证、时间和诊室，再按更新后的安排就诊。"),
            QStringLiteral("查看预约变更"), PAGE_HOME, QStringLiteral("预约记录"), PAGE_MANAGE);
+    return;
+  }
+  if (pendingStop >= 0 && !(waiting && waiting->calledCount)) {
+    nextBooking_ = pendingStop;
+    action(QStringLiteral("有停诊预约待改约"), QStringLiteral("打开原凭证，选择新医生或新时间。"),
+           QStringLiteral("处理停诊"), PAGE_MANAGE, QStringLiteral("查看号源"), PAGE_BOOK);
     return;
   }
   if (activeBooking_ >= 0) {

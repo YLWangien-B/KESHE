@@ -25,6 +25,7 @@ class ManagePage : public PageBase {
 
   // 预约页生成凭证后，可以带着患者跳到这里
   void showPatient(int patient);
+  void openStoppedBooking(int index);
 
  private Q_SLOTS:
   void onPatientChanged(int index);

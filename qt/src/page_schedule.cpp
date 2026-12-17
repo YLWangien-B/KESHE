@@ -459,10 +459,19 @@ void SchedulePage::onStopClicked() {
   if (selDoctor_ < 0) return;
 
   const int doc = selDoctor_, day = selDay_, slot = selSlot_;
-  static Hospital scratch;  // 大对象不放在 GUI 线程的调用栈里
-  int clock = -1;
-  const auto plan = StopClinic::preview(h, doc, day, slot, scratch, clock);
-  if (!plan.valid) { refreshPage(); return; }
+  StopClinic::Preview plan;
+  QString doctor;
+  QStringList lines;
+  {
+    shared::Lock lock;
+    plan = StopClinic::preview(h, doc, day, slot);
+    doctor = doctorName(h, doc);
+    for (int i = 0; i < plan.count; ++i) {
+      const auto& b = h.bookings[plan.indices[i]];
+      lines.append(QStringLiteral("%1  ·  %2").arg(QString::fromUtf8(b.ticket), patientLabel(h, b.patient)));
+    }
+  }
+  if (plan.clock < 0) { refreshPage(); return; }
 
   QDialog box(this);
   box.setWindowTitle(QStringLiteral("设为停诊"));
@@ -472,31 +481,16 @@ void SchedulePage::onStopClicked() {
   layout->setContentsMargins(20, 18, 20, 18);
   layout->setSpacing(12);
   layout->addWidget(makePageTitle(QStringLiteral("停诊前核对  ·  %1  %2")
-      .arg(doctorName(scratch, doc), timeText(day, slot))));
-  auto* summary = makeHint(QStringLiteral("有效预约 %1 条    /    自动改约 %2 条    /    取消后需自行重约 %3 条")
-                           .arg(plan.affected).arg(plan.rescheduled).arg(plan.failed));
-  if (plan.failed) summary->setStyleSheet(QStringLiteral("color:#80531b;"));
+      .arg(doctor, timeText(day, slot))));
+  auto* summary = makeHint(QStringLiteral("将通知 %1 位患者选择新号源").arg(plan.count));
+  summary->setStyleSheet(QStringLiteral("color:#80531b;"));
   layout->addWidget(summary);
-  QStringList lines;
-  const auto& notices = scratch.visits.notices;
-  for (int i = notices.size() - plan.affected; i < notices.size(); ++i) {
-    const auto& n = notices.at(i);
-    const auto& b = scratch.bookings[n.oldIndex];
-    QString target = QStringLiteral("无合适号源，需自行重约");
-    if (n.newIndex >= 0) {
-      const auto& next = scratch.bookings[n.newIndex];
-      target = QStringLiteral("%1  %2  %3").arg(QString::fromUtf8(next.ticket),
-          doctorName(scratch, next.doctor), timeText(next.day, next.slot));
-    }
-    lines.append(QStringLiteral("%1  %2  →  %3").arg(QString::fromUtf8(b.ticket),
-                 patientLabel(scratch, b.patient), target));
-  }
   auto* list = new QListWidget(&box);
   list->setStyleSheet(QStringLiteral("QListWidget::item{padding:10px;}"));
   if (lines.isEmpty()) lines << QStringLiteral("此时段没有需要处理的预约。");
   list->addItems(lines);
   layout->addWidget(list, 1);
-  layout->addWidget(makeHint(QStringLiteral("确认后将发送站内提醒。原签到会撤销，改约成功的患者需重新签到。")));
+  layout->addWidget(makeHint(QStringLiteral("确认后原凭证失效并撤销签到。患者收到站内提醒后自选号源，确认成功才生成新凭证。")));
   auto* actions = new QDialogButtonBox(&box);
   auto* cancel = actions->addButton(QStringLiteral("取消"), QDialogButtonBox::RejectRole);
   auto* confirm = actions->addButton(QStringLiteral("确认停诊"), QDialogButtonBox::AcceptRole);
@@ -508,27 +502,14 @@ void SchedulePage::onStopClicked() {
   connect(actions, &QDialogButtonBox::rejected, &box, &QDialog::reject);
   if (box.exec() != QDialog::Accepted) return;
 
-  const auto r = StopClinic::applyAndReschedule(h, doc, day, slot, clock);
-  if (!r.valid) {
-    notifier().warn(QStringLiteral("预约、签到或排班已经变化，未执行停诊。请再次核对改约方案。"));
+  const int affected = StopClinic::apply(h, doc, day, slot, plan.clock);
+  if (affected < 0) {
+    notifier().warn(QStringLiteral("预约、签到或排班已变化。请重新核对受影响的预约。"));
     refreshPage();
     return;
   }
-  if (r.affected == 0) {
-    notifier().ok(QStringLiteral("已停诊：%1 %2%3（该时段本来没有预约，无需通知）")
-                      .arg(doctorName(h, selDoctor_), dayText(selDay_), slotText(selSlot_)));
-  } else if (r.failed == 0) {
-    notifier().ok(QStringLiteral("已停诊：%1 %2%3。%4 位患者已自动改约到其它时段"
-                                 "（新凭证见其预约管理）")
-                      .arg(doctorName(h, selDoctor_), dayText(selDay_), slotText(selSlot_))
-                      .arg(r.rescheduled));
-  } else {
-    notifier().warn(QStringLiteral("已停诊：%1 %2%3。%4 位自动改约成功，%5 位没找到"
-                                   "合适时段，需患者自行重约")
-                        .arg(doctorName(h, selDoctor_), dayText(selDay_), slotText(selSlot_))
-                        .arg(r.rescheduled)
-                        .arg(r.failed));
-  }
+  notifier().ok(QStringLiteral("已停诊：%1 %2。已向 %3 位患者发送提醒。")
+                    .arg(doctorName(h, doc), timeText(day, slot)).arg(affected));
 
   // 刷新界面
   onModeChanged(modeCombo_->currentIndex());
@@ -552,7 +533,7 @@ void SchedulePage::onShiftClicked() {
     if (h.remaining(i, selDay_, selSlot_) >= booked) cand.append(i);
   }
   if (cand.isEmpty()) {
-    notifier().warn(QStringLiteral("同科室没有能接收全部预约的医生。可先增排班次或核对停诊改约方案。"));
+    notifier().warn(QStringLiteral("同科室没有能接收全部预约的医生。可先增排班次，或停诊后让患者自选号源。"));
     return;
   }
 

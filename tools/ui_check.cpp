@@ -16,6 +16,7 @@
 #include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
+#include <QRadioButton>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -271,7 +272,8 @@ static int patientFlow(MainWindow& w) {
   });
   CHECK(click(w, "取消预约") && shifted);
   CHECK(h.bookings[0].doctor == other && h.bookings[0].status == BOOKED && !h.visits.checkedIn[0]);
-  CHECK(StopClinic::applyAndReschedule(h, other, today, 0).rescheduled == 1);
+  CHECK(StopClinic::resume(h, doc, today, 0));
+  CHECK(StopClinic::apply(h, other, today, 0) == 1 && h.bookings[0].status == STOPPED_PENDING);
   poll();
   auto* called = w.findChild<QPushButton*>("calledButton");
   CHECK(called && !called->isVisible());
@@ -285,7 +287,7 @@ static int patientFlow(MainWindow& w) {
       auto* dialog = qobject_cast<QDialog*>(top);
       if (!dialog || !dialog->isVisible()) continue;
       auto* list = dialog->findChild<QListWidget*>();
-      notices = list && list->count() == 2 && list->item(0)->text().contains("停诊改约") &&
+      notices = list && list->count() == 2 && list->item(0)->text().contains("停诊待改约") &&
                 list->item(1)->text().contains("医生换班") && shot(*dialog, "notice");
       if (notices) {
         list->setCurrentRow(1);
@@ -297,6 +299,42 @@ static int patientFlow(MainWindow& w) {
   });
   CHECK(click(w, "查看预约变更"));
   CHECK(notices && h.visits.readThrough[state().patient] == 2 && notify->text() == "预约提醒");
+  CHECK(click(w, "处理停诊") && w.currentPage() == PAGE_MANAGE);
+  bool defaultChoice = false;
+  QTimer::singleShot(60, &w, [&]() {
+    auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+    if (!dialog || dialog->objectName() != "stopRebooking") return;
+    auto* sameTime = dialog->findChild<QRadioButton*>("stopSameTime");
+    auto* sameDoctor = dialog->findChild<QRadioButton*>("stopSameDoctor");
+    auto* choices = dialog->findChild<QComboBox*>("stopChoices");
+    defaultChoice = sameTime && sameTime->isChecked() && sameDoctor && sameDoctor->isEnabled() &&
+        choices && choices->currentText().contains(doctorName(h, doc));
+    if (!defaultChoice || !click(*dialog, "稍后处理")) dialog->reject();
+  });
+  CHECK(click(w, "处理停诊") && defaultChoice && h.bookings[0].status == STOPPED_PENDING);
+
+  bool choseOtherTime = false;
+  QTimer::singleShot(60, &w, [&]() {
+    auto* listDialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+    if (!listDialog || listDialog->windowTitle() != "预约提醒") return;
+    QTimer::singleShot(60, &w, [&]() {
+      auto* choicesDialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+      if (!choicesDialog || choicesDialog->objectName() != "stopRebooking") return;
+      auto* sameDoctor = choicesDialog->findChild<QRadioButton*>("stopSameDoctor");
+      auto* choices = choicesDialog->findChild<QComboBox*>("stopChoices");
+      if (sameDoctor) sameDoctor->click();
+      choseOtherTime = sameDoctor && sameDoctor->isChecked() && choices &&
+          choices->currentText().contains(doctorName(h, other));
+      if (!choseOtherTime || !click(*choicesDialog, "确认改约")) choicesDialog->reject();
+    });
+    if (!click(*listDialog, "选择改约方案")) listDialog->reject();
+  });
+  QTimer::singleShot(350, &w, []() {
+    if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) box->accept();
+  });
+  CHECK(click(w, "预约提醒") && choseOtherTime && h.bookings[0].status == RESCHEDULED);
+  const auto& replacement = h.bookings[h.bookings.size() - 1];
+  CHECK(replacement.doctor == other && (replacement.day != today || replacement.slot != 0));
   w.switchPage(PAGE_QUEUE);
   CHECK(!queueEmpty->isVisible());
   CHECK(Queue::checkIn(h, state().patient, h.bookings[1].doctor, 1) == QUEUE_WRONG_DAY);
@@ -335,7 +373,7 @@ static int liveUpdatesFlow(MainWindow& w) {
   const auto earlier = BookingOps::create(h, patient, doctorEarly, today, 0);
   CHECK(later.result == BookingOps::OK && earlier.result == BookingOps::OK);
   CHECK(BookingOps::create(h, patient, doctorChanged, today + 2, 0).result == BookingOps::OK);
-  CHECK(StopClinic::applyAndReschedule(h, doctorChanged, today + 2, 0).rescheduled == 1);
+  CHECK(StopClinic::apply(h, doctorChanged, today + 2, 0) == 1);
   CHECK(Queue::checkIn(h, patient, doctorLate, later.index) == QUEUE_OK &&
         Queue::checkIn(h, patient, doctorEarly, earlier.index) == QUEUE_OK);
   w.switchPage(PAGE_HOME);
@@ -374,7 +412,7 @@ static int liveUpdatesFlow(MainWindow& w) {
   CHECK(tickets->currentRow() >= 0 &&
         tickets->item(tickets->currentRow(), 0)->text() == QString::fromUtf8(later.booking.ticket));
 
-  const Booking active = h.bookings[h.bookings.size() - 1];
+  const Booking active = later.booking;
   state().jumpToBooking = true;
   state().jumpDoctor = active.doctor;
   state().jumpDay = active.day;
@@ -425,7 +463,7 @@ static int adminFlow(MainWindow& w) {
       if (!box || !box->isVisible() || box->objectName() != "stopPreview") continue;
       auto* list = box->findChild<QListWidget*>();
       previewVerified = list && list->count() == 1 && list->item(0)->text().contains("TK0002") &&
-                        list->item(0)->text().contains("TK0003") &&
+                        h.bookings.size() == 2 &&
                         shared::opFillCount() == auditBefore && !h.visits.serial && !h.scheduleAt(0, today, 0).stopped;
       // 在确认框打开期间模拟另一端签到。旧方案必须被拒绝。
       Queue::checkIn(h, 1, 0, 1);
@@ -447,6 +485,8 @@ static int adminFlow(MainWindow& w) {
   });
   CHECK(click(w, "设为停诊"));
   CHECK(h.scheduleAt(0, today, 0).stopped && h.bookings[0].status == FINISHED && h.visits.notices.size() == 1);
+  CHECK(h.bookings.size() == 2 && h.bookings[1].status == STOPPED_PENDING && !h.visits.checkedIn[1] &&
+        h.remaining(h.findDoctor("D3"), today, 0) == 9);
   CHECK(click(w, "恢复出诊") && !h.scheduleAt(0, today, 0).stopped);
   auto* weeks = w.findChild<QComboBox*>("scheduleWeeks");
   auto* view = w.findChild<QComboBox*>("scheduleViewMode");
@@ -823,15 +863,17 @@ static int migrationFlow(const QString& path, uint32_t version) {
   auto& h = db();
   const int today = ClinicCalendar::today();
   const int doctor = h.findDoctor("D1");
+  const bool dated = version == 6;
   const auto history = BookingOps::create(h, 0, doctor, 0, 0);
-  const auto booked = BookingOps::create(h, 1, doctor, 0, 0);
-  const auto future = BookingOps::create(h, 2, doctor, 2, 0);
+  const auto booked = BookingOps::create(h, 1, doctor, dated ? today : 0, 0);
+  const auto future = BookingOps::create(h, 2, doctor, dated ? today + 2 : 2, 0);
   CHECK(history.result == BookingOps::OK && booked.result == BookingOps::OK && future.result == BookingOps::OK);
   CHECK(Queue::checkIn(h, 0, doctor, history.index) == QUEUE_OK && Queue::finish(h, 0, doctor) == QUEUE_OK);
-  CHECK(Queue::checkIn(h, 1, doctor, booked.index) == QUEUE_OK &&
-        Queue::checkIn(h, 2, doctor, future.index) == QUEUE_OK);
-  CHECK(StopClinic::apply(h, doctor, 4, 0) == 0);
-  const size_t hospitalBytes = version == 4 ? offsetof(Hospital, visits) : offsetof(Hospital, datedVisits);
+  CHECK(Queue::checkIn(h, 1, doctor, booked.index) == QUEUE_OK);
+  if (!dated) CHECK(Queue::checkIn(h, 2, doctor, future.index) == QUEUE_OK);
+  CHECK(StopClinic::apply(h, doctor, dated ? today + 4 : 4, 0) == 0);
+  const size_t hospitalBytes = version == 4 ? offsetof(Hospital, visits) :
+      version == 5 ? offsetof(Hospital, datedVisits) : sizeof(Hospital);
   const shared::Header header{shared::kMagic, version, static_cast<uint32_t>(hospitalBytes), 1,
                               shared::generation(), static_cast<uint32_t>(shared::opFillCount())};
   QByteArray bytes(reinterpret_cast<const char*>(&header), sizeof(header));
@@ -889,6 +931,7 @@ int main(int argc, char** argv) {
   CHECK(shared::open(state().dataDir) && shared::join(sharedRole()));
   if (args.contains("--migrate-v4")) return migrationFlow(path, 4);
   if (args.contains("--migrate-v5")) return migrationFlow(path, 5);
+  if (args.contains("--migrate-v6")) return migrationFlow(path, 6);
   if (isDoctor()) {
     LoginDialog login;
     login.show();

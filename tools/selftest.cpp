@@ -121,19 +121,25 @@ int main() {
   CHECK(Queue::checkIn(h, a, x, 1) == QUEUE_OK);
   CHECK(Queue::checkIn(h, a, x, 0) == QUEUE_DUP);
   CHECK(BookingOps::cancel(h, b, "TK0001").result == BookingOps::NOT_FOUND);
-  static Hospital scratch;
-  int snapshot = -1;
-  const auto plan = StopClinic::preview(h, x, 0, 0, scratch, snapshot);
-  CHECK(plan.valid && plan.rescheduled == 1 && scratch.bookings[2].day == 4);
-  CHECK(h.versionClock == snapshot && h.bookings.size() == 2 && !h.slot(x, 0, 0).stopped && !h.visits.serial);
-  CHECK(!StopClinic::applyAndReschedule(h, x, 0, 0, snapshot - 1).valid);
+  const auto plan = StopClinic::preview(h, x, 0, 0);
+  CHECK(plan.clock == h.versionClock && plan.count == 1 && plan.indices[0] == 0);
+  CHECK(h.bookings.size() == 2 && !h.slot(x, 0, 0).stopped && !h.visits.serial);
+  CHECK(StopClinic::apply(h, x, 0, 0, plan.clock - 1) < 0);
   CHECK(Shift::transfer(h, x, 0, 0, y, h.slot(x, 0, 0).version - 1).result == Shift::SHIFT_CHANGED);
   CHECK(Shift::transfer(h, x, 0, 0, h.findDoctor("D5")).result == Shift::SHIFT_OTHER_DEPT);
   CHECK(h.bookings.size() == 2 && !h.slot(x, 0, 0).stopped && !h.visits.serial);
-  const auto stopped = StopClinic::applyAndReschedule(h, x, 0, 0, snapshot);
-  CHECK(stopped.rescheduled == 1 && !stopped.failed);
-  CHECK(h.bookings[0].status == RESCHEDULED && h.bookings[2].day == 4);
-  CHECK(h.visits.notices.at(0).newIndex == 2);
+  CHECK(StopClinic::apply(h, x, 0, 0, plan.clock) == 1);
+  CHECK(h.bookings[0].status == STOPPED_PENDING && h.bookings.size() == 2 &&
+        h.remaining(y, 0, 0) == 9 && h.visits.notices.at(0).newIndex == BookingNotice::awaitingChoice);
+  const auto stopChoices = StopClinic::choices(h, h.bookings[0]);
+  CHECK(stopChoices.sameTimeCount == 1 && stopChoices.sameTime[0].doctor == y && stopChoices.sameDoctorCount > 0);
+  CHECK(StopClinic::confirm(h, b, 0, stopChoices.sameTime[0]).result == BookingOps::NOT_ACTIVE);
+  CHECK(StopClinic::confirm(h, a, 0, {y, 4, 0}).result == BookingOps::INVALID);
+  CHECK(StopClinic::confirm(h, a, 0, {x, 2, 0}).result == BookingOps::CONFLICT);
+  CHECK(StopClinic::confirm(h, a, 0, {x, 4, 0}).index == 2);
+  CHECK(StopClinic::confirm(h, a, 0, stopChoices.sameTime[0]).result == BookingOps::NOT_ACTIVE);
+  CHECK(h.bookings[0].status == RESCHEDULED && h.bookings[2].day == 4 &&
+        h.visits.notices.at(0).newIndex == 2);
   CHECK(h.visits.checkedIn[1] && h.waiting.size() == 1);
   CHECK(book(b, x, 0) == BookingOps::STOPPED);
   CHECK(StopClinic::resume(h, x, 0, 0));
@@ -165,10 +171,17 @@ int main() {
   h.slot(y, 0, 0).booked = h.slot(y, 0, 0).quota;
   CHECK(Shift::transfer(h, x, 0, 0, y).result == Shift::SHIFT_NO_ROOM);
   CHECK(h.bookings[0].doctor == x && !h.slot(x, 0, 0).stopped && !h.visits.serial);
-  for (int d = 1; d < kMaxDay; ++d)
-    if (h.hasSchedule(x, d, 0)) h.slot(x, d, 0).stopped = true;
-  CHECK(StopClinic::applyAndReschedule(h, x, 0, 0).failed == 1);
-  CHECK(h.bookings[0].status == STOPPED_CANCEL && h.visits.notices.at(0).newIndex < 0);
+  CHECK(StopClinic::apply(h, x, 0, 0) == 1);
+  for (int d = 0; d < kMaxDay; ++d)
+    for (int s = 0; s < 2; ++s)
+      if (h.hasSchedule(x, d, s)) h.slot(x, d, s).stopped = true;
+  const auto unavailable = StopClinic::choices(h, h.bookings[0]);
+  CHECK(unavailable.sameTimeCount == 0 && unavailable.sameDoctorCount == 0);
+  CHECK(StopClinic::confirm(h, a, 0, {y, 0, 0}).result == BookingOps::FULL &&
+        h.bookings[0].status == STOPPED_PENDING && h.ticketSeq == 1);
+  h.slot(y, 0, 0).booked = 0;
+  CHECK(StopClinic::confirm(h, a, 0, {y, 0, 0}).index == 1 &&
+        h.bookings[1].doctor == y && h.remaining(y, 0, 0) == 8);
   CHECK(load());
   h.slot(x, 0, 0).quota = 1;
   CHECK(book(a, x, 0) == BookingOps::OK && book(b, x, 0) == BookingOps::FULL);
@@ -176,7 +189,9 @@ int main() {
   const int version = h.versionClock;
   CHECK(book(b, y, 0) == BookingOps::TABLE_FULL);
   CHECK(h.ticketSeq == 1 && h.versionClock == version && h.remaining(y, 0, 0) == 9);
-  CHECK(StopClinic::applyAndReschedule(h, x, 0, 0).failed == 1 && h.ticketSeq == 1);
+  CHECK(StopClinic::apply(h, x, 0, 0) == 1 && h.ticketSeq == 1);
+  CHECK(StopClinic::confirm(h, a, 0, {y, 0, 0}).result == BookingOps::TABLE_FULL &&
+        h.bookings[0].status == STOPPED_PENDING && h.remaining(y, 0, 0) == 9);
   CHECK(load());
   const int dept = h.doctors[x].dept;
   int guard[2] = {-1, 999};
@@ -220,7 +235,9 @@ int main() {
   CHECK(ScheduleOps::setQuota(h, x, 0, 1, 1, h.slot(x, 0, 1).version) == ScheduleOps::TOO_SMALL);
   CHECK(ScheduleOps::setQuota(h, x, 0, 1, 2, h.slot(x, 0, 1).version) == ScheduleOps::SAVED);
   CHECK(h.remaining(x, 0, 1) == 0);
-  CHECK(StopClinic::applyAndReschedule(h, x, 0, 1).rescheduled == 2);
+  CHECK(StopClinic::apply(h, x, 0, 1) == 2 && h.bookings.size() == 2);
+  CHECK(StopClinic::confirm(h, a, 0, {x, 0, 0}).index == 2);
+  CHECK(StopClinic::confirm(h, b, 1, {x, 0, 0}).index == 3);
   CHECK(h.bookings[2].day == 0 && h.bookings[2].slot == 0);
   CHECK(ScheduleOps::setQuota(h, x, 0, 1, 6, h.slot(x, 0, 1).version) == ScheduleOps::STOPPED);
   CHECK(Health::check(h).ok());

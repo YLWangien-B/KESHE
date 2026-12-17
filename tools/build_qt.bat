@@ -107,6 +107,7 @@ if /I "%~1"=="test" (
     build\admin_check.exe --demo-clock || exit /b 1
     build\admin_check.exe --migrate-v4 || exit /b 1
     build\admin_check.exe --migrate-v5 || exit /b 1
+    build\admin_check.exe --migrate-v6 || exit /b 1
 )
 
 echo.
