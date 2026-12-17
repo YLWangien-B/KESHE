@@ -2,14 +2,18 @@
 setlocal
 cd /d "%~dp0.." || exit /b 1
 rem Default: use local data. clean: NEW isolated demo, never remove current state.
-rem prepare: same setup as clean, without launching windows (used by checks).
+rem prepare: isolated test fixtures. prepare-clock: isolated demo with a clock.
 if not exist build mkdir build
 set "DATASET=data"
 if /I "%~1"=="prepare-clock" goto fresh
 if /I "%~1"=="prepare" goto fresh
-if /I "%~1"=="clean" goto fresh
+if /I "%~1"=="clean" goto sandbox
 if not "%~1"=="" exit /b 1
 goto launch
+
+:sandbox
+call "%~dp0run_sandbox.bat"
+exit /b %errorlevel%
 
 :fresh
 set "DATASET=build\demo-%RANDOM%-%RANDOM%"
@@ -25,7 +29,7 @@ echo %DATASET%
 if /I "%~1"=="prepare" exit /b 0
 > "%DATASET%\.hospital-demo" echo hospital-demo-v1
 if errorlevel 1 exit /b 1
-if /I "%~1"=="prepare-clock" exit /b 0
+exit /b 0
 
 :launch
 if not exist "build\patient.exe" goto compile

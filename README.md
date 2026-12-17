@@ -28,13 +28,16 @@ tools\run_sandbox.bat
 
 | 目的 | 在项目根目录运行 |
 | --- | --- |
-| 全新演示，包含三种角色和两名患者 | `tools\run_sandbox.bat` 或 `tools\run_demo.bat clean` |
+| 全新演示，包含三种角色和两名患者 | `新开三端演示.bat` 或 `tools\run_sandbox.bat` |
+| 重开或稍后加入当前演示 | 双击 `启动管理端.bat`、`启动医生端.bat` 或 `启动患者端.bat` |
 | 用日常数据启动三端 | `tools\run_demo.bat` |
 | 单独打开任一端 | `tools\run_qt.bat admin`、`tools\run_qt.bat doctor` 或 `tools\run_qt.bat patient` |
 | 用同一目录继续上次演示 | 在每个角色的启动命令末尾传入同一个 `"build\demo-实际编号"` |
 | 编译和运行控制台 | `tools\build.bat` 后运行 `build\hospital.exe _test/data` |
 | 控制台连接共享目录 | `build\hospital.exe --shared data` |
 | 复跑全部自动化检查 | `tools\verify_all.bat` |
+
+单端脚本接入同一场演示，保留其中的预约、候诊和演示时间。可以先开任一端，再打开其他角色。没有可继续的演示时，单端脚本会创建一场。需要从头开始时，双击 `新开三端演示.bat`。
 
 ## 角色与权限
 

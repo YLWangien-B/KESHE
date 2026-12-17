@@ -1,4 +1,9 @@
 @echo off
-rem Each run starts a separate demo from the six tracked text fixtures.
-call "%~dp0run_demo.bat" clean
-if errorlevel 1 pause
+setlocal
+rem No argument starts a fresh demo. A role reconnects to the current demo.
+set "ROLE=all"
+if not "%~1"=="" set "ROLE=%~1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0start_demo.ps1" -Role "%ROLE%"
+set "RESULT=%errorlevel%"
+if not "%RESULT%"=="0" pause
+exit /b %RESULT%
